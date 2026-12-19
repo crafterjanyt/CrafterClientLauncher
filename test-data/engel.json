@@ -1,0 +1,168 @@
+{
+  "credit": "Beispiel f\u00fcr den CrafterClient-Launcher: einfache Engelsfl\u00fcgel (Standbild)",
+  "texture_size": [
+    64,
+    32
+  ],
+  "textures": {
+    "0": "engel"
+  },
+  "elements": [
+    {
+      "from": [
+        9,
+        6,
+        10.6
+      ],
+      "to": [
+        29,
+        26,
+        10.6
+      ],
+      "rotation": {
+        "angle": 22,
+        "axis": "z",
+        "origin": [
+          9,
+          14,
+          10.6
+        ]
+      },
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            0,
+            0,
+            16
+          ]
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ]
+        }
+      }
+    },
+    {
+      "from": [
+        9,
+        0,
+        11.1
+      ],
+      "to": [
+        25,
+        16,
+        11.1
+      ],
+      "rotation": {
+        "angle": -8,
+        "axis": "z",
+        "origin": [
+          9,
+          8,
+          11.1
+        ]
+      },
+      "faces": {
+        "north": {
+          "uv": [
+            16,
+            0,
+            0,
+            16
+          ]
+        },
+        "south": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ]
+        }
+      }
+    },
+    {
+      "from": [
+        -13,
+        6,
+        10.6
+      ],
+      "to": [
+        7,
+        26,
+        10.6
+      ],
+      "rotation": {
+        "angle": -22,
+        "axis": "z",
+        "origin": [
+          7,
+          14,
+          10.6
+        ]
+      },
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ]
+        },
+        "south": {
+          "uv": [
+            16,
+            0,
+            0,
+            16
+          ]
+        }
+      }
+    },
+    {
+      "from": [
+        -9,
+        0,
+        11.1
+      ],
+      "to": [
+        7,
+        16,
+        11.1
+      ],
+      "rotation": {
+        "angle": 8,
+        "axis": "z",
+        "origin": [
+          7,
+          8,
+          11.1
+        ]
+      },
+      "faces": {
+        "north": {
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ]
+        },
+        "south": {
+          "uv": [
+            16,
+            0,
+            0,
+            16
+          ]
+        }
+      }
+    }
+  ]
+}
