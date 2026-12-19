@@ -1,0 +1,84 @@
+name: Release
+
+# Testen:      Actions > Release > "Run workflow"  -> baut nur, legt das Ergebnis als Artifact ab (kein Release)
+# Vorabversion: git tag v0.7.1-rc1 && git push origin v0.7.1-rc1  -> Pre-Release (der Auto-Updater ignoriert Pre-Releases)
+# Echtes Release: Version in Cargo.toml erhöhen, dann git tag v0.7.1 && git push origin v0.7.1
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version bestimmen und mit dem Tag abgleichen
+        id: ver
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $core = ('${{ github.ref_name }}' -replace '^[vV]', '') -split '[-+]' | Select-Object -First 1
+            if ($core -ne $cargo) { throw "Tag ${{ github.ref_name }} passt nicht zur Version $cargo in Cargo.toml" }
+          }
+          "version=$cargo" >> $env:GITHUB_OUTPUT
+          Write-Host "Version: $cargo"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Launcher bauen
+        run: cargo build --release --locked
+
+      - name: Installer bauen (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe' }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" installer\crafter-launcher.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup ist fehlgeschlagen" }
+
+      - name: Prüfsumme erzeugen
+        shell: pwsh
+        run: |
+          $f = Get-ChildItem installer\output\CrafterLauncher-Setup-*.exe | Select-Object -First 1
+          if (-not $f) { throw "Installer wurde nicht erzeugt" }
+          $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+          "$h  $($f.Name)" | Out-File -Encoding ascii "installer\output\$($f.Name).sha256"
+          Write-Host "$h  $($f.Name)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CrafterLauncher-Setup
+          path: |
+            installer/output/CrafterLauncher-Setup-*.exe
+            installer/output/CrafterLauncher-Setup-*.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CrafterLauncher-Setup
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Crafter Launcher ${{ github.ref_name }}
+          files: dist/*
+          generate_release_notes: true
+          draft: false
+          # Tags mit "-" (z. B. v0.7.1-rc1) werden Pre-Releases und lösen keine Auto-Updates aus
+          prerelease: ${{ contains(github.ref_name, '-') }}
