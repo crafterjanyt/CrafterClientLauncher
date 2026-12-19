@@ -52,6 +52,12 @@ Die Aussehen-Einstellungen liegen in `%APPDATA%\crafter-launcher\appearance.json
 - Discord muss auf demselben PC laufen; sonst passiert einfach nichts (der Launcher versucht es alle 15 s erneut). In Discord muss unter Einstellungen → Aktivitätsprivatsphäre „Aktivitätsstatus als Statusmeldung anzeigen“ an sein.
 - Code: `discord.rs` (Verbindung über die Discord-Pipe, ohne zusätzliche Bibliothek, und `PresenceTracker` mit den Zeitnehmern), Einbindung in `app.rs` (Start/Ende einer Instanz).
 
+## Namensschild auf der Startseite
+Über dem Kopf der Skin-Figur hängt ein Namensschild im Minecraft-Stil (weiße Pixel-Schrift auf halbdurchsichtigem schwarzem Kasten,
+Blitz davor, Name in Originalschreibweise). Es ist Teil der 3D-Szene und dreht sich mit, wenn du die Figur drehst oder sie sich bewegt;
+von hinten ist der Text trotzdem lesbar. Ohne Konto steht dort „Anmelden“ (anklickbar). Die Schrift ist aus Monocraft (OFL) als
+Pixel-Bitmap in `mcfont.rs` abgelegt, das Schild selbst baut `mctag.rs`; Größe/Deckkraft: `UNIT` und `BG_ALPHA` dort, Abstand zum Kopf: `GAP` in `skin3d.rs`.
+
 ## Einstellungen
 Alle Einstellungen (Arbeitsspeicher 2–16 GB, CrafterClient-Datei, Spielername, Online-Modus …) werden automatisch gespeichert,
 sobald du sie änderst (beim Ziehen des Reglers erst nach dem Loslassen).

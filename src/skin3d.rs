@@ -3,11 +3,13 @@
 //! Das Ergebnis wird als Bild in egui gezeigt.
 use crate::skinmesh::{self as M, Anim, Face};
 use crate::wingmodel::{self as WM, Rig, WFace, WPart};
+use crate::mctag::Tag;
 use crate::wings::WingAsset;
 use eframe::egui::{self, pos2, Color32, Context, Painter, Pos2, Rect, Sense, TextureHandle, TextureOptions, Ui};
 use rand::Rng;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Pixel einer Textur (RGBA, nicht vormultipliziert)
 #[derive(Clone)]
@@ -33,6 +35,8 @@ pub struct SkinTex {
     /// Wings (eigenes Modell + Textur, ggf. animiert); `hide_player` = nur die Wings zeigen (Karten)
     wings: Option<WingGear>,
     hide_player: bool,
+    /// Namensschild über dem Kopf (wird von `Viewer::show_tag` pro Zeichnen gesetzt); dreht sich mit der Figur
+    tag: RefCell<Option<Rc<Tag>>>,
     /// fertig gezeichnete Standbilder (Karten): (Breite, Höhe, ry, rx) -> Bild
     cache: RefCell<HashMap<(u32, u32, i32, i32), TextureHandle>>,
 }
@@ -61,7 +65,7 @@ impl WingGear {
     }
 }
 
-fn next_id() -> u64 {
+pub(crate) fn next_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
@@ -72,8 +76,11 @@ impl SkinTex {
         let skin = Img::decode(png)?;
         if skin.w < 64 || (skin.h != skin.w && skin.h != skin.w / 2) { return None; }
         let legacy = skin.h == skin.w / 2;
-        Some(Self { id: next_id(), faces: M::build_faces(model == "slim", legacy), skin, cape: None, cape_frames: 1, cape_frame: std::cell::Cell::new(0), cape_faces: M::cape_faces(), wings: None, hide_player: false, cache: RefCell::new(HashMap::new()) })
+        Some(Self { id: next_id(), faces: M::build_faces(model == "slim", legacy), skin, cape: None, cape_frames: 1, cape_frame: std::cell::Cell::new(0), cape_faces: M::cape_faces(), wings: None, hide_player: false, tag: RefCell::new(None), cache: RefCell::new(HashMap::new()) })
     }
+
+    /// Namensschild setzen oder entfernen
+    pub fn set_tag(&self, t: Option<Rc<Tag>>) { *self.tag.borrow_mut() = t; }
 
     /// Dieselbe Figur mit Cape (PNG der Cape-Textur)
     pub fn with_cape(mut self, cape_png: Option<&[u8]>) -> Self {
@@ -217,7 +224,7 @@ fn tri<const OPAQUE: bool>(buf: &mut Buf, t: &Img, shade: f32, vmap: (f32, f32),
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Skin, Cape, Wing }
+enum Kind { Skin, Cape, Wing, Tag }
 
 struct Proj { pts: [Pos2; 4], v: [V; 4], z: f32, face: usize, kind: Kind, shade: f32 }
 
@@ -256,6 +263,36 @@ fn project_faces(sk: &SkinTex, rect: Rect, ry: f32, rx: f32, b: f32, a: &Anim, d
             push(&m, &f.corners, &f.uv, f.shade, Kind::Wing, fi);
         }
     }
+    // Namensschild: eine Fläche knapp über dem Kopf (folgt jeder Kopfbewegung), steht in der Welt wie die Figur und dreht
+    // sich daher mit ihr. Beide Seiten sind lesbar (die Rückseite wird gespiegelt, damit der Text nie verkehrt herum steht).
+    if let Some(t) = sk.tag.borrow().as_ref() {
+        const GAP: f32 = 1.3; // Abstand zwischen Kopfoberkante und Schild
+        let a = M::transform(&pose_of("head"), [0.0, 16.0, 0.0]);
+        let (hw, y0) = (t.units.0 / 2.0, a[1] + GAP);
+        let corners = [[a[0] - hw, y0 + t.units.1, a[2]], [a[0] + hw, y0 + t.units.1, a[2]], [a[0] + hw, y0, a[2]], [a[0] - hw, y0, a[2]]];
+        let mut pts = [Pos2::ZERO; 4];
+        let mut c4 = [[0.0f32; 4]; 4];
+        let mut ok = true;
+        for k in 0..4 {
+            let c = M::transform(&vp, corners[k]);
+            if c[3] <= 0.01 { ok = false; break; }
+            c4[k] = c;
+            pts[k] = pos2(rect.center().x + c[0] / c[3] * rect.width() / 2.0, rect.center().y - c[1] / c[3] * rect.height() / 2.0);
+        }
+        if ok {
+            let area = (pts[3].x - pts[0].x) * (pts[2].y - pts[0].y) - (pts[3].y - pts[0].y) * (pts[2].x - pts[0].x);
+            let uvs: [[f32; 2]; 4] = if area <= 0.0 { [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]] } else { [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]] };
+            let mut v = [V { x: 0.0, y: 0.0, z: 0.0, iw: 0.0, uw: 0.0, vw: 0.0 }; 4];
+            let mut zsum = 0.0;
+            for k in 0..4 {
+                let c = c4[k];
+                let (nz, iw) = (c[2] / c[3], 1.0 / c[3]);
+                v[k] = V { x: 0.0, y: 0.0, z: nz, iw, uw: uvs[k][0] * iw, vw: uvs[k][1] * iw };
+                zsum += nz;
+            }
+            out.push(Proj { pts, v, z: zsum / 4.0, face: 0, kind: Kind::Tag, shade: 1.0 });
+        }
+    }
     let head = {
         let w = M::transform(&pose_of("head"), [0.0, 16.0, 0.0]);
         let c = M::transform(&vp, [w[0], w[1], w[2]]);
@@ -289,10 +326,12 @@ fn render_with(sk: &SkinTex, projs: &[Proj], origin: Pos2, ppp: f32, size_px: (u
     let (skin, cape, faces) = (&sk.skin, sk.cape.as_ref(), &sk.faces);
     let cape_vmap = (1.0 / sk.cape_frames as f32, sk.cape_frame.get() as f32 / sk.cape_frames as f32);
     let wing_img = sk.wings.as_ref().map(|w| &w.img);
+    let tag_guard = sk.tag.borrow();
+    let tag_img = tag_guard.as_ref().map(|t| &t.img);
     let wing_vmap = sk.wings.as_ref().map(|w| (1.0 / w.frames as f32, w.frame.get() as f32 / w.frames as f32)).unwrap_or((1.0, 0.0));
     let to_buf = |p: Pos2| ((p.x - origin.x) * ppp * ss as f32, (p.y - origin.y) * ppp * ss as f32);
     let draw = |buf: &mut Buf, pr: &Proj, mode: Mode| {
-        let (img, vmap) = match pr.kind { Kind::Skin => (skin, (1.0, 0.0)), Kind::Cape => (cape.unwrap(), cape_vmap), Kind::Wing => (wing_img.unwrap(), wing_vmap) };
+        let (img, vmap) = match pr.kind { Kind::Skin => (skin, (1.0, 0.0)), Kind::Cape => (cape.unwrap(), cape_vmap), Kind::Wing => (wing_img.unwrap(), wing_vmap), Kind::Tag => (tag_img.unwrap(), (1.0, 0.0)) };
         let mut v = pr.v;
         for k in 0..4 { let (x, y) = to_buf(pr.pts[k]); v[k].x = x; v[k].y = y; }
         // Ecken: 0=TL, 1=TR, 2=BR, 3=BL -> Dreiecke (TL,BL,BR) und (TL,BR,TR)
@@ -368,13 +407,14 @@ const SS1_FROM_PPP: f32 = 99.0;
 
 /// Platz für ein Live-Bild (wird pro Zeichnen aktualisiert)
 #[derive(Default)]
-pub struct Canvas { tex: Option<TextureHandle>, key: u64 }
+pub struct Canvas { tex: Option<TextureHandle>, key: u64, tag_rect: Option<Rect> }
 
 /// Fingerabdruck von allem, was das fertige Bild beeinflusst. Gleicher Wert = gleiches Bild, kein neues Rendern nötig.
 fn frame_key(sk: &SkinTex, projs: &[Proj], min: Pos2, size: (usize, usize), ppp: f32, ss: usize) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     let mut mix = |v: u32| { h ^= v as u64; h = h.wrapping_mul(0x100000001b3); h ^= h >> 29; };
     mix(sk.id as u32); mix((sk.id >> 32) as u32); mix(sk.cape_frame.get() as u32); mix(sk.wings.as_ref().map(|w| w.frame.get() as u32).unwrap_or(0)); mix(ss as u32);
+    if let Some(t) = sk.tag.borrow().as_ref() { mix(t.id as u32); mix((t.id >> 32) as u32); }
     mix(ppp.to_bits()); mix(min.x.to_bits()); mix(min.y.to_bits()); mix(size.0 as u32); mix(size.1 as u32);
     for p in projs {
         mix(p.face as u32); mix(p.kind as u32);
@@ -389,6 +429,8 @@ pub fn draw_figure(painter: &Painter, rect: Rect, sk: &SkinTex, ry: f32, rx: f32
     let ctx = painter.ctx();
     let ppp = ctx.pixels_per_point();
     let (projs, head) = project_faces(sk, rect, ry, rx, b, a, dist);
+    // Bildschirmfläche des Namensschilds (zum Anklicken)
+    canvas.tag_rect = projs.iter().find(|p| p.kind == Kind::Tag).map(|p| p.pts.iter().fold(Rect::NOTHING, |r, q| r.union(Rect::from_min_max(*q, *q))));
     let clip = rect.expand(rect.width().max(rect.height()) * 0.5);
     if let Some(bb) = bounds(&projs, clip) {
         // auf ganze Bildschirmpixel runden, damit das Bild scharf bleibt
@@ -447,6 +489,17 @@ pub struct Viewer { pub ry: f32, pub rx: f32, pub target: Option<f32>, pub neutr
 impl Viewer {
     pub fn new(ry: f32, rx: f32) -> Self {
         Self { ry, rx, target: None, neutral: false, t0: None, cur: None, last: None, next_at: rand::thread_rng().gen_range(2.5..4.0), canvas: Canvas::default() }
+    }
+
+    /// Wo das Namensschild beim letzten Zeichnen auf dem Bildschirm lag
+    pub fn tag_rect(&self) -> Option<Rect> { self.canvas.tag_rect }
+
+    /// Wie `show`, mit Namensschild über dem Kopf, das sich mit der Figur dreht
+    pub fn show_tag(&mut self, ui: &mut Ui, id: egui::Id, rect: Rect, sk: &SkinTex, animate: bool, dist: f32, tag: Option<Rc<Tag>>) -> Option<Pos2> {
+        sk.set_tag(tag);
+        let r = self.show(ui, id, rect, sk, animate, dist);
+        sk.set_tag(None);
+        r
     }
 
     pub fn show(&mut self, ui: &mut Ui, id: egui::Id, rect: Rect, sk: &SkinTex, animate: bool, dist: f32) -> Option<Pos2> {
@@ -589,11 +642,40 @@ mod tests {
         sheet.save("/tmp/frames/wings.png").unwrap();
     }
 
+    /// Zum Ansehen: Figur mit Namensschild aus mehreren Blickwinkeln nach /tmp/frames/tagscene.png
+    /// cargo test dump_tag_scene -- --ignored
+    #[test]
+    #[ignore]
+    fn dump_tag_scene() {
+        let mut px = vec![0u8; 64 * 64 * 4];
+        for (i, p) in px.chunks_mut(4).enumerate() { p.copy_from_slice(&[200 - (i / 64) as u8, 170, 120 + (i % 64) as u8, 255]); }
+        let mut png = vec![];
+        image::RgbaImage::from_raw(64, 64, px).unwrap().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let sk = SkinTex::new(&Context::default(), "t", &png, "classic").unwrap();
+        sk.set_tag(Some(Rc::new(Tag::new("Craft3rJan", true))));
+        std::fs::create_dir_all("/tmp/frames").unwrap();
+        let (cw, ch) = (380u32, 460u32);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(cw as f32, ch as f32));
+        let angles = [0.0f32, 35.0, 70.0, 90.0, 125.0, 180.0, -28.0];
+        let mut sheet = image::RgbaImage::from_pixel(cw * angles.len() as u32, ch, image::Rgba([14, 20, 36, 255]));
+        for (i, ry) in angles.iter().enumerate() {
+            let (p, _) = project_faces(&sk, rect, *ry, 8.0, 0.0, &Anim::default(), M::CAM_DIST);
+            let img = render(&sk, &p, Pos2::ZERO, 1.0, (cw as usize, ch as usize), 2);
+            for (j, c) in img.pixels.iter().enumerate() {
+                let (x, y) = ((j % cw as usize) as u32, (j / cw as usize) as u32);
+                let a = c.a() as f32 / 255.0;
+                let dst = sheet.get_pixel_mut(x + cw * i as u32, y);
+                for k in 0..3 { dst[k] = (c[k] as f32 + dst[k] as f32 * (1.0 - a)).min(255.0) as u8; }
+            }
+        }
+        sheet.save("/tmp/frames/tagscene.png").unwrap();
+    }
+
     #[test]
     fn full_figure_renders_and_second_layer_is_double_sided() {
         let mut px = vec![0u8; 64 * 64 * 4];
         for p in px.chunks_mut(4) { p.copy_from_slice(&[200, 150, 120, 255]); }
-        let sk = SkinTex { id: 0, skin: Img { w: 64, h: 64, px }, faces: M::build_faces(false, false), cape: None, cape_frames: 1, cape_frame: std::cell::Cell::new(0), cape_faces: M::cape_faces(), wings: None, hide_player: false, cache: RefCell::new(HashMap::new()) };
+        let sk = SkinTex { id: 0, skin: Img { w: 64, h: 64, px }, faces: M::build_faces(false, false), cape: None, cape_frames: 1, cape_frame: std::cell::Cell::new(0), cape_faces: M::cape_faces(), wings: None, hide_player: false, tag: RefCell::new(None), cache: RefCell::new(HashMap::new()) };
         let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 300.0));
         for ry in [0.0, 90.0, 180.0, -90.0] {
             let (p, _) = project_faces(&sk, rect, ry, 10.0, 0.0, &Anim::default(), M::CAM_DIST);

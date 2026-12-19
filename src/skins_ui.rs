@@ -56,6 +56,8 @@ pub struct SkinsState {
     pub defaults: Vec<DefItem>,
     pub viewer: Viewer,
     pub home_viewer: Viewer,
+    /// Namensschild der Startseite (Text, Blitz, fertige Textur), wird nur bei geändertem Namen neu erzeugt
+    home_tag: Option<(String, bool, std::rc::Rc<crate::mctag::Tag>)>,
     pub back: bool,
     pub view: SkinsView,
     pub collapse_saved: bool,
@@ -77,9 +79,17 @@ pub struct SkinsState {
 }
 
 impl SkinsState {
+    /// Namensschild für die Startseite (gemerkt, solange Text und Blitz gleich bleiben)
+    pub fn home_tag(&mut self, text: &str, bolt: bool) -> std::rc::Rc<crate::mctag::Tag> {
+        if let Some((t, b, tag)) = &self.home_tag { if t == text && *b == bolt { return tag.clone(); } }
+        let tag = std::rc::Rc::new(crate::mctag::Tag::new(text, bolt));
+        self.home_tag = Some((text.to_string(), bolt, tag.clone()));
+        tag
+    }
+
     pub fn new() -> Self {
         Self {
-            items: vec![], selected: None, defaults: vec![], viewer: Viewer::new(-28.0, 12.0), home_viewer: Viewer::new(-28.0, 12.0),
+            items: vec![], selected: None, defaults: vec![], viewer: Viewer::new(-28.0, 12.0), home_viewer: Viewer::new(-28.0, 12.0), home_tag: None,
             back: false, view: SkinsView::Library, collapse_saved: false, collapse_def: false, q: String::new(), q_edit: None,
             suggested: vec![], known: vec![], requested: HashSet::new(), cards: HashMap::new(), search_tx: None, add: None, edit: None, search_error: None, view_tex: None, capes_checked: false, tab: SearchTab::Catalog, m: MosaicState::new(),
         }

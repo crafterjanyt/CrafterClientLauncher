@@ -142,8 +142,6 @@ pub struct App {
     update_manual: bool,
     pending_update: Option<(std::path::PathBuf, String)>,
     update_notified: bool,
-    /// Antwort auf „Update installieren?“: None = noch nicht gefragt, Some(false) = „Später“
-    update_choice: Option<bool>,
     /// läuft gerade "Update All" für die Mods einer Instanz? (Instanz-ID, Statustext)
     mod_update: Option<(String, String)>,
     /// Ergebnis von „Update All“ (Text, Fehler?, Zeitpunkt) – wird als Hinweis rechts oben gezeigt
@@ -351,7 +349,7 @@ impl App {
             theme_key: format!("{}|{}", prefs.theme, prefs.accent), pal, prefs, fx: Fx::new(), logo_src, logo_cache: Default::default(), fabric_tex: Default::default(),
             tab: Tab::Play, sec: Sec::Look, settings: Settings::load(), store, tx, rx,
             starting: HashMap::new(), running: HashSet::new(), presence: crate::discord::PresenceTracker::new(config::DISCORD_CLIENT_ID, config::DISCORD_LOGO_KEY), news: None, news_tex: HashMap::new(), toast: None,
-            update_busy: false, update_manual: false, pending_update: None, update_notified: false, update_choice: None, mod_update: None, mod_update_done: None,
+            update_busy: false, update_manual: false, pending_update: None, update_notified: false, mod_update: None, mod_update_done: None,
             search: String::new(), sort: Sort::Name, group_filter: 0, collapsed: HashSet::new(), dialog: None,
             new_mc: config::MC_VERSION.into(), mc_versions: vec![], mc_loading: false, ng_sel: vec![], ng_q: String::new(), dlg_first: false, new_client: true, new_name: String::new(), detail: None, browse: None, imgs: Default::default(), req_seq: 0, quick_world: None,
             quick_server: None, recent: vec![], recent_loading: false, recent_at: None, quick_open: true, pings: HashMap::new(), pinging: HashSet::new(),
@@ -461,33 +459,11 @@ impl App {
         if !idle {
             if !self.update_notified {
                 self.update_notified = true;
-                self.say(format!("Update v{version} ist bereit. Du kannst es installieren, sobald du nicht mehr spielst."), false);
+                self.say(format!("Update v{version} ist bereit und wird installiert, sobald du nicht mehr spielst."), false);
             }
             return;
         }
-        // Nie ungefragt eine EXE starten: erst der Nutzer bestätigt die Installation.
-        match self.update_choice {
-            Some(true) => {}
-            Some(false) => return, // „Später“: bleibt liegen (Einstellungen > Updates) bzw. bis zum nächsten Start
-            None => {
-                let mut choice = None;
-                egui::Window::new("Update verfügbar")
-                    .collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-                    .show(ctx, |ui| {
-                        ui.label(format!("Version v{version} des Launchers ist bereit zur Installation."));
-                        ui.label("Der Launcher wird dabei kurz geschlossen und startet danach neu.");
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Jetzt installieren").clicked() { choice = Some(true); }
-                            if ui.button("Später").clicked() { choice = Some(false); }
-                        });
-                    });
-                self.update_choice = choice;
-                if choice != Some(true) { return; }
-            }
-        }
         self.pending_update = None;
-        self.update_choice = None;
         match updater::install(&path) {
             Ok(()) => {
                 self.say(format!("Update v{version} wird installiert – der Launcher startet gleich neu."), false);
@@ -958,17 +934,17 @@ impl App {
                 let canvas = Rect::from_min_size(alloc.min, vec2(w, canvas_h));
                 let anim = self.prefs.skin_anim;
                 if let (Some(t), Some((f, ms))) = (self.skins.view_tex.as_ref(), self.selected_cape_anim()) { t.set_cape_frame(cosmetics_ui::frame_at(ctx.input(|i| i.time), f, ms)); }
-                let head = self.skins.view_tex.as_ref()
-                    .and_then(|t| self.skins.home_viewer.show(ui, egui::Id::new("home-viewer"), canvas, t, anim, crate::skinmesh::CAM_DIST));
-                // Namensschild über dem Kopf (ohne Konto: „ANMELDEN“)
-                if let Some(h) = head {
-                    let text = tag.clone().unwrap_or_else(|| "ANMELDEN".into()).to_uppercase();
-                    let g = ui.painter().layout_no_wrap(text, display_bold(17.0), Color32::WHITE);
-                    let tr = Rect::from_center_size(pos2(h.x, h.y - 22.0), g.size() + vec2(30.0, 18.0));
-                    let resp = ui.interact(tr, egui::Id::new("home-tag"), if tag.is_none() { Sense::click() } else { Sense::hover() });
-                    ui.painter().rect_filled(tr, Rounding::same(4.0), Color32::from_black_alpha(205));
-                    ui.painter().galley(tr.center() - g.size() / 2.0, g, Color32::WHITE);
-                    if tag.is_none() { if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() { self.account_action(ctx, AccAct::Add); } }
+                // Namensschild im Minecraft-Stil über dem Kopf; es steht in der 3D-Szene und dreht sich mit der Figur
+                // (ohne Konto: „Anmelden“, zum Anklicken)
+                let tag_img = self.skins.home_tag(tag.as_deref().unwrap_or("Anmelden"), tag.is_some());
+                if let Some(t) = self.skins.view_tex.as_ref() {
+                    self.skins.home_viewer.show_tag(ui, egui::Id::new("home-viewer"), canvas, t, anim, crate::skinmesh::CAM_DIST, Some(tag_img));
+                }
+                if tag.is_none() {
+                    if let Some(tr) = self.skins.home_viewer.tag_rect() {
+                        let resp = ui.interact(tr, egui::Id::new("home-tag"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        if resp.clicked() { self.account_action(ctx, AccAct::Add); }
+                    }
                 }
                 ui.add_space(14.0);
             } else {
@@ -1392,13 +1368,13 @@ impl App {
 
     fn settings_update(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let pal = self.pal.clone();
-        self.set_head(ui, "Updates", "Der Launcher sucht beim Start nach einer neuen Version und fragt, bevor er sie installiert.");
+        self.set_head(ui, "Updates", "Der Launcher sucht beim Start nach einer neuen Version und installiert sie von selbst.");
         self.set_card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 12.0;
             ui.horizontal(|ui| {
                 ui::toggle(ui, &pal, &mut self.settings.auto_update);
-                ui.label("Automatisch nach Updates suchen und herunterladen");
+                ui.label("Automatisch nach Updates suchen und installieren");
             });
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::left_to_right(Align::Center), |ui| {
                 let state = if self.pending_update.is_some() { "Update ist bereit.".to_string() }
@@ -1406,9 +1382,7 @@ impl App {
                     else { format!("Installierte Version: v{}", config::LAUNCHER_VERSION) };
                 ui.label(RichText::new(state).font(body(19.0)).color(pal.muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.pending_update.is_some() {
-                        if ui::pill_button(ui, &pal, "INSTALLIEREN", vec2(150.0, 40.0), 12.0).clicked() { self.update_choice = Some(true); }
-                    } else if ui::pill_button(ui, &pal, "JETZT PRÜFEN", vec2(150.0, 40.0), 12.0).clicked() { self.start_update_check(ctx, true); }
+                    if ui::pill_button(ui, &pal, "JETZT PRÜFEN", vec2(150.0, 40.0), 12.0).clicked() { self.start_update_check(ctx, true); }
                 });
             });
         });
