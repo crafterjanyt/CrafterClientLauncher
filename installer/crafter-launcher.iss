@@ -17,8 +17,8 @@ OutputDir=output
 OutputBaseFilename=CrafterLauncher-Setup-{#AppVersion}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\icon.ico
-Compression=lzma2
-SolidCompression=yes
+Compression=zip
+SolidCompression=no
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
@@ -31,7 +31,7 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 Name: "desktopicon"; Description: "Desktop-Verknüpfung erstellen"; GroupDescription: "Zusätzliche Symbole:"
 
 [Files]
-Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion nocompression
 Source: "..\assets\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -48,4 +48,3 @@ function IsAutoUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:update|0}') = '1';
 end;
-
