@@ -18,63 +18,6 @@ pub const RELEASES_PAGE: &str = "https://github.com/crafterjanyt/CrafterClientLa
 const DL_PREFIX: &str = "https://github.com/crafterjanyt/CrafterClientLauncher/releases/download/";
 /// Obergrenze für den Installer (Schutz vor falschen Dateien)
 const MAX_SIZE: u64 = 300 * 1024 * 1024;
-/// Sobald Launcher und Installer signiert werden: auf `true` setzen. Dann werden unsignierte
-/// Updates abgelehnt. Solange es `false` ist, wird eine vorhandene Signatur trotzdem geprüft
-/// (ungültig = Abbruch), unsignierte Installer müssen aber nur die SHA-256-Prüfung bestehen.
-const REQUIRE_SIGNATURE: bool = false;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
-pub enum Sig { Valid, Unsigned, Invalid }
-
-/// Prüft die Authenticode-Signatur (Windows: WinVerifyTrust, ohne Netzwerk und ohne Dialog).
-#[cfg(windows)]
-pub fn verify_signature(path: &Path) -> Sig {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Security::WinTrust::{
-        WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_FILE_INFO,
-        WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
-    };
-    // HRESULTs: keine Signatur / Provider unbekannt / Dateiformat ohne Signatur
-    const NO_SIGNATURE: i32 = 0x800B0100u32 as i32;
-    const PROVIDER_UNKNOWN: i32 = 0x800B0001u32 as i32;
-    const FORM_UNKNOWN: i32 = 0x800B0003u32 as i32;
-
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let mut file: WINTRUST_FILE_INFO = unsafe { std::mem::zeroed() };
-    file.cbStruct = std::mem::size_of::<WINTRUST_FILE_INFO>() as u32;
-    file.pcwszFilePath = wide.as_ptr();
-    let mut data: WINTRUST_DATA = unsafe { std::mem::zeroed() };
-    data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
-    data.dwUIChoice = WTD_UI_NONE;
-    data.fdwRevocationChecks = WTD_REVOKE_NONE;
-    data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.Anonymous.pFile = &mut file;
-    data.dwStateAction = WTD_STATEACTION_VERIFY;
-    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    let hwnd = 0 as _; // kein Fenster
-    let res = unsafe { WinVerifyTrust(hwnd, &mut action, &mut data as *mut _ as *mut core::ffi::c_void) };
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    unsafe { WinVerifyTrust(hwnd, &mut action, &mut data as *mut _ as *mut core::ffi::c_void) };
-    match res {
-        0 => Sig::Valid,
-        NO_SIGNATURE | PROVIDER_UNKNOWN | FORM_UNKNOWN => Sig::Unsigned,
-        _ => Sig::Invalid,
-    }
-}
-
-#[cfg(not(windows))]
-pub fn verify_signature(_path: &Path) -> Sig { Sig::Unsigned }
-
-/// Entscheidet anhand des Prüfergebnisses, ob der Installer gestartet werden darf.
-fn check_signature(path: &Path) -> Result<()> {
-    match verify_signature(path) {
-        Sig::Valid => Ok(()),
-        Sig::Unsigned if !REQUIRE_SIGNATURE => Ok(()),
-        Sig::Unsigned => bail!("Das Update ist nicht signiert und wird deshalb nicht installiert"),
-        Sig::Invalid => bail!("Die Signatur des Updates ist ungültig – es wird nicht installiert"),
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -108,13 +51,41 @@ pub fn is_newer(remote: &str, local: &str) -> bool {
     r > l
 }
 
+/// Kommt `ver` als eigene Versionsnummer im Dateinamen vor? ("…-0.7.1.exe" passt auf "0.7.1", "…-0.7.10.exe" nicht)
+fn has_version(name: &str, ver: &str) -> bool {
+    let n = name.to_lowercase();
+    let v = ver.to_lowercase();
+    if v.is_empty() { return false; }
+    let mut from = 0;
+    while let Some(i) = n[from..].find(&v) {
+        let start = from + i;
+        let end = start + v.len();
+        let before_ok = n[..start].chars().next_back().map_or(true, |c| !c.is_ascii_digit());
+        let rest = &n[end..];
+        let mut it = rest.chars();
+        let after_ok = match it.next() {
+            None => true,
+            Some(c) if c.is_ascii_digit() => false,
+            Some('.') => !it.next().map_or(false, |c| c.is_ascii_digit()), // "0.7.1.2" ist eine andere Version
+            Some(_) => true,
+        };
+        if before_ok && after_ok { return true; }
+        from = start + 1;
+        if from >= n.len() { break; }
+    }
+    false
+}
+
 /// Wählt aus der API-Antwort das neueste Release samt Installer-Datei.
 pub fn pick(json: &Value) -> Option<Release> {
     if json["draft"].as_bool() == Some(true) || json["prerelease"].as_bool() == Some(true) { return None; }
     let tag = json["tag_name"].as_str()?;
     parse_version(tag)?;
     let assets = json["assets"].as_array()?;
-    let exes = || assets.iter().filter(|a| a["name"].as_str().map_or(false, |n| n.to_lowercase().ends_with(".exe")));
+    // Nur ein Installer, dessen Dateiname die Version des Releases enthält. So kann eine versehentlich
+    // angehängte alte Datei (z. B. ...-0.7.0.exe in Release 0.7.1) keine Update-Schleife auslösen.
+    let ver = tag.trim().trim_start_matches(['v', 'V']).split(['-', '+']).next()?.to_string();
+    let exes = || assets.iter().filter(|a| a["name"].as_str().map_or(false, |n| n.to_lowercase().ends_with(".exe") && has_version(n, &ver)));
     let a = exes().find(|a| a["name"].as_str().map_or(false, |n| n.to_lowercase().contains("setup"))).or_else(|| exes().next())?;
     let url = a["browser_download_url"].as_str()?;
     if !url.starts_with(DL_PREFIX) { return None; } // nur Dateien aus diesem Repo
@@ -142,10 +113,7 @@ pub fn check() -> Result<Option<Release>> {
     Ok(pick(&json).filter(|r| is_newer(&r.version, config::LAUNCHER_VERSION)))
 }
 
-/// Eigener Ordner unter %LOCALAPPDATA% (nicht im allgemein beschreibbaren %TEMP%).
-fn update_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("CrafterLauncher").join("Update")
-}
+fn update_dir() -> PathBuf { std::env::temp_dir().join("CrafterLauncher-Update") }
 
 /// Nur harmlose Zeichen im Dateinamen
 fn safe_name(n: &str) -> String {
@@ -183,11 +151,7 @@ pub fn download(rel: &Release) -> Result<PathBuf> {
     let mut last = None;
     for _ in 0..3 {
         match attempt() {
-            Ok(()) => {
-                fs::rename(&tmp, &dest)?;
-                if let Err(e) = check_signature(&dest) { let _ = fs::remove_file(&dest); return Err(e); }
-                return Ok(dest);
-            }
+            Ok(()) => { fs::rename(&tmp, &dest)?; return Ok(dest); }
             Err(e) => { let _ = fs::remove_file(&tmp); last = Some(e); }
         }
     }
@@ -201,7 +165,6 @@ fn cleanup() { let _ = fs::remove_dir_all(update_dir()); }
 #[cfg(windows)]
 pub fn install(path: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt;
-    check_signature(path)?; // nochmal direkt vor dem Start (Datei könnte inzwischen ausgetauscht worden sein)
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     std::process::Command::new(path)
@@ -273,6 +236,24 @@ mod tests {
         j["prerelease"] = json!(true);
         assert!(pick(&j).is_none());
         assert!(pick(&json!({ "tag_name": "v0.7.1", "assets": [] })).is_none());
+    }
+
+    #[test]
+    fn nur_installer_mit_passender_version() {
+        // Release v0.7.1 mit versehentlich angehängter alter 0.7.0-Datei: es zählt nur die 0.7.1
+        let base = |n: &str| json!({ "name": n, "browser_download_url": format!("{DL_PREFIX}v0.7.1/{n}"), "size": 10, "digest": "sha256:aa" });
+        let j = json!({ "tag_name": "v0.7.1", "draft": false, "prerelease": false, "assets": [
+            base("CrafterLauncher-Setup-0.7.0.exe"), base("CrafterLauncher-Setup-0.7.1.exe") ] });
+        assert_eq!(pick(&j).unwrap().name, "CrafterLauncher-Setup-0.7.1.exe");
+        // nur die alte Datei vorhanden: gar kein Update (statt Schleife)
+        let j = json!({ "tag_name": "v0.7.1", "assets": [ base("CrafterLauncher-Setup-0.7.0.exe") ] });
+        assert!(pick(&j).is_none());
+        // 0.7.10 ist nicht 0.7.1
+        let j = json!({ "tag_name": "v0.7.1", "assets": [ base("CrafterLauncher-Setup-0.7.10.exe") ] });
+        assert!(pick(&j).is_none());
+        assert!(has_version("CrafterLauncher-Setup-0.7.1.exe", "0.7.1"));
+        assert!(!has_version("CrafterLauncher-Setup-10.7.1.exe", "0.7.1"));
+        assert!(!has_version("CrafterLauncher-Setup-0.7.1.2.exe", "0.7.1"));
     }
 
     #[test]

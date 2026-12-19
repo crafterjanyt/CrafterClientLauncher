@@ -56,7 +56,7 @@ pub struct SkinsState {
     pub defaults: Vec<DefItem>,
     pub viewer: Viewer,
     pub home_viewer: Viewer,
-    /// Namensschild der Startseite (Text, Blitz, fertige Textur), wird nur bei geändertem Namen neu erzeugt
+    /// Namensschild der Startseite (Text, Logo, fertige Textur), wird nur bei geändertem Namen neu erzeugt
     home_tag: Option<(String, bool, std::rc::Rc<crate::mctag::Tag>)>,
     pub back: bool,
     pub view: SkinsView,
@@ -79,11 +79,11 @@ pub struct SkinsState {
 }
 
 impl SkinsState {
-    /// Namensschild für die Startseite (gemerkt, solange Text und Blitz gleich bleiben)
-    pub fn home_tag(&mut self, text: &str, bolt: bool) -> std::rc::Rc<crate::mctag::Tag> {
-        if let Some((t, b, tag)) = &self.home_tag { if t == text && *b == bolt { return tag.clone(); } }
-        let tag = std::rc::Rc::new(crate::mctag::Tag::new(text, bolt));
-        self.home_tag = Some((text.to_string(), bolt, tag.clone()));
+    /// Namensschild für die Startseite (gemerkt, solange Text und Logo gleich bleiben)
+    pub fn home_tag(&mut self, text: &str, logo: bool) -> std::rc::Rc<crate::mctag::Tag> {
+        if let Some((t, b, tag)) = &self.home_tag { if t == text && *b == logo { return tag.clone(); } }
+        let tag = std::rc::Rc::new(crate::mctag::Tag::new(text, logo));
+        self.home_tag = Some((text.to_string(), logo, tag.clone()));
         tag
     }
 
