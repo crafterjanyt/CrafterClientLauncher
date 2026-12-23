@@ -1,2 +1,2 @@
-##CrafterClient-Launcher##
+CrafterClient-Launcher
 
