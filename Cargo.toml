@@ -1,6 +1,6 @@
 [package]
 name = "crafter-launcher"
-version = "0.7.5"
+version = "0.7.4"
 edition = "2021"
 description = "Launcher für den CrafterClient (Rust-Port)"
 

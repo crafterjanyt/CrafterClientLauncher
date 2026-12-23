@@ -22,7 +22,7 @@ pub fn body(size: f32) -> FontId { FontId::new(size * BODY_SCALE[kind().min(2)],
 
 #[derive(Clone, Copy, PartialEq)]
 #[allow(dead_code)]
-pub enum Icon { Upload, Trash, Check, Ban, Left, Move, Rotate, Play, Layers, Person, Star, Sliders, Cube, Plus, Search, Dots, Down, Up, Globe, Chip, Brush, Folder, Filter, Minimize, Maximize, Restore, Close, Refresh, Grid, Swap, External }
+pub enum Icon { Upload, Trash, Check, Ban, Left, Move, Rotate, Play, Layers, Person, Star, Sliders, Cube, Plus, Search, Dots, Down, Up, Globe, Chip, Brush, Folder, Filter, Minimize, Maximize, Restore, Close, Refresh, Grid }
 
 /// Zeichnet ein Linien-Icon (24er-Raster wie die SVGs im Original) mittig in `r`.
 pub fn icon(p: &Painter, ic: Icon, r: Rect, col: Color32) {
@@ -33,17 +33,6 @@ pub fn icon(p: &Painter, ic: Icon, r: Rect, col: Color32) {
     let line = |pts: &[(f32, f32)]| { p.add(Shape::line(pts.iter().map(|&(x, y)| pt(x, y)).collect(), st)); };
     let closed = |pts: &[(f32, f32)]| { p.add(Shape::closed_line(pts.iter().map(|&(x, y)| pt(x, y)).collect(), st)); };
     match ic {
-        Icon::Swap => {
-            line(&[(20.0, 8.0), (4.0, 8.0)]);
-            line(&[(8.0, 4.0), (4.0, 8.0), (8.0, 12.0)]);
-            line(&[(4.0, 16.0), (20.0, 16.0)]);
-            line(&[(16.0, 12.0), (20.0, 16.0), (16.0, 20.0)]);
-        }
-        Icon::External => {
-            line(&[(11.0, 5.0), (4.0, 5.0), (4.0, 20.0), (19.0, 20.0), (19.0, 13.0)]);
-            line(&[(14.0, 4.0), (20.0, 4.0), (20.0, 10.0)]);
-            line(&[(20.0, 4.0), (11.0, 13.0)]);
-        }
         Icon::Play => { p.add(Shape::convex_polygon(vec![pt(7.0, 4.5), pt(19.0, 12.0), pt(7.0, 19.5)], col, Stroke::NONE)); }
         Icon::Layers => {
             closed(&[(12.0, 3.5), (21.0, 8.0), (12.0, 12.5), (3.0, 8.0)]);
@@ -421,74 +410,4 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         ui.spacing_mut().item_spacing.x = 12.0;
         add(ui)
     }).inner
-}
-
-/// Pause der Animationen: Beginn (falls gerade pausiert) und bisher insgesamt pausierte Zeit.
-#[derive(Clone, Copy, Default)]
-struct AnimClock { since: Option<f64>, lost: f64, seen: bool }
-
-fn anim_clock(ctx: &egui::Context) -> AnimClock {
-    ctx.data(|d| d.get_temp(egui::Id::new("anim-clock"))).unwrap_or_default()
-}
-
-/// So lange nach dem Start braucht es nach einem kurzen Fokus-Wackler keinen Klick.
-const STARTUP_SECS: f64 = 3.0;
-
-/// Einmal am Anfang jedes Bildes: Fokusverlust/Minimieren pausiert, erst ein Klick ins Fenster setzt fort.
-pub fn update_anim_clock(ctx: &egui::Context) {
-    let mut c = anim_clock(ctx);
-    let (now, away, click) = ctx.input(|i| {
-        let v = i.viewport();
-        (i.time, !v.focused.unwrap_or(true) || v.minimized.unwrap_or(false), i.pointer.any_pressed())
-    });
-    // Beim Programmstart meldet das System den Fokus oft erst etwas später: Animationen laufen trotzdem los.
-    c.seen |= !away;
-    match c.since {
-        None if away && c.seen => c.since = Some(now),
-        Some(t) if !away && (click || t < STARTUP_SECS) => { c.lost += now - t; c.since = None; }
-        _ => {}
-    }
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("anim-clock"), c));
-}
-
-/// Laufen die Animationen gerade?
-pub fn window_active(ctx: &egui::Context) -> bool { anim_clock(ctx).since.is_none() }
-
-/// Uhr für Animationen: steht während der Pause still und springt danach nicht.
-pub fn anim_time(ctx: &egui::Context) -> f64 {
-    let c = anim_clock(ctx);
-    c.since.unwrap_or_else(|| ctx.input(|i| i.time)) - c.lost
-}
-
-/// Nächstes Animationsbild anfordern – im Hintergrund nicht, um Ressourcen zu sparen.
-pub fn anim_repaint(ctx: &egui::Context, after: std::time::Duration) {
-    if window_active(ctx) { ctx.request_repaint_after(after); }
-}
-
-#[cfg(test)]
-mod anim_tests {
-    use super::*;
-
-    #[test]
-    fn erst_klick_setzt_fort() {
-        let ctx = egui::Context::default();
-        let frame = |time: f64, focused: bool, events: Vec<egui::Event>| {
-            let mut raw = egui::RawInput { time: Some(time), events, ..Default::default() };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(focused);
-            let _ = ctx.run(raw, |ctx| update_anim_clock(ctx));
-            window_active(&ctx)
-        };
-        let pos = egui::pos2(5.0, 5.0);
-        // Start: noch kein Fokus, kurzer Wackler -> läuft ohne Klick
-        assert!(frame(0.0, false, vec![]));
-        assert!(frame(0.5, true, vec![]));
-        assert!(!frame(1.0, false, vec![]));
-        assert!(frame(1.5, true, vec![]));
-        assert!(!frame(5.0, false, vec![]));
-        // Maus drüber und auch wieder Fokus: bleibt pausiert
-        assert!(!frame(6.0, true, vec![egui::Event::PointerMoved(pos)]));
-        assert_eq!(anim_time(&ctx), 4.5);
-        assert!(frame(9.0, true, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]));
-        assert_eq!(anim_time(&ctx), 4.5);
-    }
 }

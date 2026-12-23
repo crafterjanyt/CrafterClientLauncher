@@ -365,7 +365,7 @@ impl App {
                                         h.imgs.insert(f, ctx.load_texture("wing-hover", im, TextureOptions::LINEAR));
                                     }
                                     shown = h.imgs.get(&f);
-                                    crate::ui::anim_repaint(ctx, until_next_frame(now - since, e.frame_ms));
+                                    ctx.request_repaint_after(until_next_frame(now - since, e.frame_ms));
                                 }
                             }
                             if let Some(t) = shown { ui.painter().image(t.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }

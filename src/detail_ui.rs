@@ -33,7 +33,6 @@ enum DAct {
     Browse,
     OpenProject(Box<crate::modhub::Hit>, crate::modhub::PType),
     Upload,
-    SwitchVersion(String, crate::modhub::PType, String, Option<String>),
     Toggle(Kind, String),
     AskDeleteContent(Kind, String, String),
     OpenWorldFolder(String),
@@ -194,7 +193,7 @@ impl App {
 
         ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]), |ui| {
             ui.add_space(22.0);
-            if super::hub_ui::back_link(ui, &pal, "INSTANZEN").clicked() { acts.push(DAct::Back); }
+            if ui::pill_button_icon(ui, &pal, Icon::Left, "INSTANZEN", vec2(160.0, 34.0), 12.0).clicked() { acts.push(DAct::Back); }
             ui.add_space(14.0);
 
             // ----- Kopf: Icon, Name, Spielen, Menü -----
@@ -308,7 +307,6 @@ impl App {
                     DAct::Folder(sub) => { let dir = self.store.dir(&id)?; open_path(&dir.join(sub)); }
                     DAct::Browse => self.open_browse(ctx, &id),
                     DAct::OpenProject(hit, ty) => self.open_project_direct(ctx, &id, *hit, ty),
-                    DAct::SwitchVersion(pid, ty, title, icon) => self.open_switch(ctx, &id, &pid, ty, title, icon),
                     DAct::Upload => {
                         let files = rfd::FileDialog::new().set_title("Mods, Resource Packs oder Shader auswählen")
                             .add_filter("Mods, Resource Packs, Shader", &["jar", "zip"]).pick_files();
@@ -399,7 +397,7 @@ impl App {
                 // Klick-Rückmeldung: Das Symbol dreht sich einmal, Symbol und Text sind dabei etwas dunkler.
                 const SPIN_SECS: f64 = 0.8;
                 let spin_id = egui::Id::new("content-refresh-spin");
-                let now = crate::ui::anim_time(ctx);
+                let now = ctx.input(|i| i.time);
                 let started: Option<f64> = ctx.data(|d| d.get_temp(spin_id));
                 let t = started.map_or(1.0, |s| ((now - s) / SPIN_SECS).clamp(0.0, 1.0)) as f32;
                 let spinning = t < 1.0;
@@ -410,7 +408,7 @@ impl App {
                 let angle = std::f32::consts::TAU * (1.0 - (1.0 - t).powi(3)); // schnell los, sanft aus
                 ui::icon_rotate_angle(ui.painter(), Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), vec2(13.0, 13.0)), col, angle);
                 ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, col);
-                if spinning { crate::ui::anim_repaint(ctx, std::time::Duration::ZERO); }
+                if spinning { ctx.request_repaint(); }
                 if resp.clicked() {
                     ctx.data_mut(|d| d.insert_temp(spin_id, now));
                     ctx.request_repaint();
@@ -519,7 +517,7 @@ impl App {
 
         // Version / Art
         let vx = rect.left() + rect.width() * 0.5;
-        let vclip = Rect::from_min_max(pos2(vx, rect.top()), pos2(rect.right() - 210.0, rect.bottom()));
+        let vclip = Rect::from_min_max(pos2(vx, rect.top()), pos2(rect.right() - 170.0, rect.bottom()));
         let vp = ui.painter().with_clip_rect(vclip);
         let v1 = if it.kind == Kind::Mod { if it.version.is_empty() { "–".to_string() } else { it.version.clone() } } else { it.kind.label().to_string() };
         vp.text(pos2(vx, rect.center().y - 11.0), egui::Align2::LEFT_CENTER, v1, body(22.0), col(pal.text));
@@ -533,17 +531,6 @@ impl App {
         if tresp.clicked() { acts.push(DAct::AskDeleteContent(it.kind, it.file.clone(), it.name.clone())); }
 
         let sw = Rect::from_min_size(pos2(tr.left() - 14.0 - 46.0, rect.center().y - 13.0), vec2(46.0, 26.0));
-        // Version wechseln: links neben dem Ein/Aus-Schalter (nur bei Projekten, die Modrinth kennt)
-        if let Some(pid) = &it.project_id {
-            let b = Rect::from_center_size(pos2(sw.left() - 26.0, rect.center().y), vec2(34.0, 34.0));
-            let resp = ui.interact(b, ui.id().with(("swap", it.kind.dir(), &it.file)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Version wechseln");
-            if resp.hovered() { ui.painter().rect_filled(b, Rounding::same(8.0), pal.ov(0.08)); }
-            ui::icon(ui.painter(), Icon::Swap, b.shrink(7.0), pal.text2);
-            if resp.clicked() {
-                let ty = match it.kind { Kind::Mod => crate::modhub::PType::Mod, Kind::ResourcePack => crate::modhub::PType::ResourcePack, Kind::Shader => crate::modhub::PType::Shader };
-                acts.push(DAct::SwitchVersion(pid.clone(), ty, it.name.clone(), it.icon.clone()));
-            }
-        }
         let mut on = it.enabled;
         // eigenes Kind-Ui: allocate_ui_at_rect würde den Cursor zurücksetzen und die Zeilen übereinanderlegen
         let mut sw_ui = ui.child_ui(sw, Layout::left_to_right(Align::Center));

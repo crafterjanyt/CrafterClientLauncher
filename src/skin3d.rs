@@ -503,7 +503,7 @@ impl Viewer {
     }
 
     pub fn show(&mut self, ui: &mut Ui, id: egui::Id, rect: Rect, sk: &SkinTex, animate: bool, dist: f32) -> Option<Pos2> {
-        let now = crate::ui::anim_time(ui.ctx());
+        let now = ui.input(|i| i.time);
         let sec = (now - *self.t0.get_or_insert(now)) as f32;
         let resp = ui.interact(rect, id, Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
         if resp.dragged() {
@@ -536,7 +536,7 @@ impl Viewer {
             // Atmung in feinen Stufen, damit sie gleitet statt zu springen (gleiche Stufe = kein neues Rendern)
             b = (M::breath(sec) * 256.0).round() / 256.0;
             let busy = self.cur.is_some() || resp.dragged() || self.target.is_some();
-            crate::ui::anim_repaint(ui.ctx(), std::time::Duration::from_millis(if busy { 16 } else { 33 }));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(if busy { 16 } else { 33 }));
         }
         // Wings: Flügelschlag (nur bei eingeschalteter Animation, sonst Ruhestellung) und Zeit für Animationsdateien
         anim.flap = if animate { M::wing_flap(sec) } else { M::WING_REST };
@@ -546,7 +546,7 @@ impl Viewer {
             let ms = sk.wing_ms().max(1) as f64;
             let t = now * 1000.0;
             sk.set_wing_frame((t / ms) as usize);
-            crate::ui::anim_repaint(ui.ctx(), std::time::Duration::from_secs_f64(((ms - t % ms) / 1000.0).max(0.004)));
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(((ms - t % ms) / 1000.0).max(0.004)));
         }
         // Breite Flügel: Kamera rückt zurück, damit sie nicht abgeschnitten werden (neben dem Rahmen ist 60 Punkte Platz)
         let dist = sk.fit_dist(dist, rect, 56.0);

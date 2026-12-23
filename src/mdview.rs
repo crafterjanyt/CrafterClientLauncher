@@ -9,8 +9,7 @@ use regex::Regex;
 pub enum Span {
     Text { text: String, bold: bool, italic: bool, strike: bool, code: bool, link: Option<String> },
     Break,
-    /// `width`: (Wert, in Prozent?) aus dem HTML; `link`: Ziel, wenn das Bild verlinkt ist
-    Image { url: String, alt: String, width: Option<(f32, bool)>, height: Option<f32>, link: Option<String> },
+    Image { url: String, alt: String },
 }
 
 #[derive(Clone, Debug)]
@@ -40,49 +39,40 @@ pub fn image_urls(blocks: &[Block]) -> Vec<String> {
     out
 }
 
-/// Wert eines HTML-Attributs.
-fn attr(tag: &str, name: &str) -> Option<String> {
-    Regex::new(&format!(r#"(?is)\s{name}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))"#)).ok()?
-        .captures(tag)
-        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)).map(|m| m.as_str().replace("&amp;", "&")))
-}
-
-/// "150", "150px" oder "50%"
-fn length(v: Option<String>) -> Option<(f32, bool)> {
-    let v = v?;
-    let t = v.trim();
-    let n: f32 = t.trim_end_matches('%').trim_end_matches("px").trim().parse().ok()?;
-    (n > 0.0).then_some((n, t.ends_with('%')))
-}
-
-/// HTML in Spans umwandeln. `link` bleibt über mehrere Aufrufe offen (<a> und </a> kommen oft einzeln).
-fn html_spans(h: &str, link: &mut Option<String>, out: &mut Vec<Span>) {
-    let tags = Regex::new(r"(?s)<!--.*?-->|<[^>]*>").unwrap();
-    let text = |s: &str, link: &Option<String>, out: &mut Vec<Span>| {
-        let s = s.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
-        // Zeilenumbrüche im Quelltext sind in HTML nur Leerraum
-        let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !words.is_empty() { out.push(Span::Text { text: format!("{words} "), bold: false, italic: false, strike: false, code: false, link: link.clone() }); }
-    };
-    let mut pos = 0;
-    for m in tags.find_iter(h) {
-        text(&h[pos..m.start()], link, out);
-        pos = m.end();
+fn html_spans(h: &str, out: &mut Vec<Span>) {
+    let img = Regex::new(r#"(?is)<img\b[^>]*?>"#).unwrap();
+    let src = Regex::new(r#"(?is)\bsrc\s*=\s*["']([^"']+)["']"#).unwrap();
+    let alt = Regex::new(r#"(?is)\balt\s*=\s*["']([^"']*)["']"#).unwrap();
+    let br = Regex::new(r"(?i)<br\s*/?>").unwrap();
+    let tag = Regex::new(r"(?s)<[^>]*>").unwrap();
+    let mut rest = h.to_string();
+    let mut parts: Vec<(usize, usize, Span)> = vec![];
+    for m in img.find_iter(&rest) {
         let t = m.as_str();
-        let name: String = t[1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '/').collect::<String>().to_ascii_lowercase();
-        match name.trim_end_matches('/') {
-            "a" => *link = attr(t, "href").filter(|u| https(u)),
-            "/a" => *link = None,
-            "img" => if let Some(url) = attr(t, "src").filter(|u| https(u)) {
-                out.push(Span::Image { url, alt: attr(t, "alt").unwrap_or_default(), width: length(attr(t, "width")), height: length(attr(t, "height")).filter(|l| !l.1).map(|l| l.0), link: link.clone() });
-            },
-            "br" | "/p" | "/div" | "/h1" | "/h2" | "/h3" | "/h4" | "/li" | "/tr" => {
-                if !matches!(out.last(), None | Some(Span::Break)) { out.push(Span::Break); }
-            }
-            _ => {}
+        if let Some(c) = src.captures(t) {
+            let u = c[1].to_string();
+            if https(&u) { parts.push((m.start(), m.end(), Span::Image { url: u, alt: alt.captures(t).map(|a| a[1].to_string()).unwrap_or_default() })); }
+            else { parts.push((m.start(), m.end(), Span::Break)); parts.pop(); }
         }
     }
-    text(&h[pos..], link, out);
+    let mut pos = 0;
+    let push_text = |s: &str, out: &mut Vec<Span>| {
+        let s = br.replace_all(s, "\n");
+        let s = tag.replace_all(&s, "");
+        let s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+        for (i, line) in s.split('\n').enumerate() {
+            if i > 0 { out.push(Span::Break); }
+            let l = line.trim();
+            if !l.is_empty() { out.push(Span::Text { text: format!("{l} "), bold: false, italic: false, strike: false, code: false, link: None }); }
+        }
+    };
+    for (a, b, sp) in parts {
+        push_text(&rest[pos..a], out);
+        out.push(sp);
+        pos = b;
+    }
+    rest = rest[pos..].to_string();
+    push_text(&rest, out);
 }
 
 pub fn parse(md: &str) -> Vec<Block> {
@@ -104,8 +94,6 @@ pub fn parse(md: &str) -> Vec<Block> {
     let mut table: Vec<Vec<Vec<Span>>> = vec![];
     let mut row: Vec<Vec<Span>> = vec![];
     let mut in_table = false;
-    let mut html = String::new();
-    let mut html_link: Option<String> = None;
 
     fn flush(cur: &mut Vec<Span>, blocks: &mut Vec<Block>, lists: &[Option<u64>], marker: &mut Option<String>, quote: u32, heading: Option<u8>) {
         if cur.is_empty() { return; }
@@ -139,12 +127,6 @@ pub fn parse(md: &str) -> Vec<Block> {
                 _ => {}
             },
             Event::End(t) => match t {
-                TagEnd::HtmlBlock => {
-                    let mut sp = vec![];
-                    html_spans(&std::mem::take(&mut html), &mut html_link, &mut sp);
-                    if in_table || !lists.is_empty() { cur.extend(sp); }
-                    else if !sp.is_empty() { blocks.push(Block::Para(sp)); }
-                }
                 TagEnd::Heading(_) => { flush(&mut cur, &mut blocks, &lists, &mut item_marker, quote, heading); heading = None; }
                 TagEnd::Paragraph => flush(&mut cur, &mut blocks, &lists, &mut item_marker, quote, None),
                 TagEnd::Strong => bold = bold.saturating_sub(1),
@@ -152,7 +134,7 @@ pub fn parse(md: &str) -> Vec<Block> {
                 TagEnd::Strikethrough => strike = strike.saturating_sub(1),
                 TagEnd::Link => link = None,
                 TagEnd::Image => {
-                    if let Some((u, a)) = image.take() { if https(&u) { cur.push(Span::Image { url: u, alt: a, width: None, height: None, link: link.clone().or_else(|| html_link.clone()) }); } }
+                    if let Some((u, a)) = image.take() { if https(&u) { cur.push(Span::Image { url: u, alt: a }); } }
                 }
                 TagEnd::Item => flush(&mut cur, &mut blocks, &lists, &mut item_marker, quote, None),
                 TagEnd::List(_) => { lists.pop(); }
@@ -173,9 +155,13 @@ pub fn parse(md: &str) -> Vec<Block> {
             Event::HardBreak => cur.push(Span::Break),
             Event::Rule => blocks.push(Block::Rule),
             Event::TaskListMarker(done) => { item_marker = Some(if done { "☑".into() } else { "☐".into() }); }
-            // HTML-Blöcke kommen zeilenweise: erst sammeln, dann als Ganzes auswerten
-            Event::Html(h) => html.push_str(&h),
-            Event::InlineHtml(h) => html_spans(&h, &mut html_link, &mut cur),
+            Event::Html(h) => {
+                let mut sp = vec![];
+                html_spans(&h, &mut sp);
+                if in_table || !lists.is_empty() { cur.extend(sp); }
+                else if !sp.is_empty() { blocks.push(Block::Para(sp)); }
+            }
+            Event::InlineHtml(h) => html_spans(&h, &mut cur),
             _ => {}
         }
     }
@@ -202,43 +188,35 @@ fn text_span(ui: &mut egui::Ui, pal: &Palette, size: f32, base: Color32, bold: b
 }
 
 fn spans_ui(ui: &mut egui::Ui, pal: &Palette, tex: Tex, spans: &[Span], size: f32, base: Color32, bold: bool) {
-    if spans.is_empty() { return; }
-    // Text und Bilder fließen nebeneinander und brechen erst am Rand um
-    let maxw = ui.available_width();
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
-        for s in spans {
-            match s {
-                Span::Break => ui.end_row(),
-                Span::Image { url, width, height, link, .. } => {
-                    let Some((id, [w, h])) = tex(&format!("big:{url}")) else { continue };
-                    let sz = image_size(vec2(w as f32, h as f32), *width, *height, maxw);
-                    let img = egui::Image::new((id, sz)).rounding(egui::Rounding::same(6.0));
-                    match link {
-                        Some(u) => {
-                            let r = ui.add(img.sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(u);
-                            if r.clicked() && https(u) { crate::util::open_url(u); }
-                        }
-                        None => { ui.add(img); }
-                    }
-                    ui.add_space(6.0);
+    let mut run: Vec<&Span> = vec![];
+    let flush = |ui: &mut egui::Ui, run: &mut Vec<&Span>| {
+        if run.is_empty() { return; }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+            for s in run.iter() {
+                match s {
+                    Span::Break => { ui.end_row(); }
+                    other => text_span(ui, pal, size, base, bold, other),
                 }
-                other => text_span(ui, pal, size, base, bold, other),
             }
-        }
-    });
-}
-
-/// Anzeigegröße eines Bildes: Angaben aus dem HTML, sonst Originalgröße (höchstens 500 hoch), nie breiter als der Platz.
-fn image_size(natural: egui::Vec2, width: Option<(f32, bool)>, height: Option<f32>, maxw: f32) -> egui::Vec2 {
-    let n = natural.max(vec2(1.0, 1.0));
-    let k = match (width, height) {
-        (Some((p, true)), _) => maxw * p.min(100.0) / 100.0 / n.x,
-        (Some((px, false)), _) => px / n.x,
-        (None, Some(h)) => h / n.y,
-        (None, None) => (500.0 / n.y).min(1.0),
+        });
+        run.clear();
     };
-    n * k.min(maxw / n.x)
+    for s in spans {
+        if let Span::Image { url, alt } = s {
+            flush(ui, &mut run);
+            let key = format!("big:{url}");
+            if let Some((id, [w, h])) = tex(&key) {
+                let maxw = ui.available_width();
+                let k = (maxw / w as f32).min(1.0).min(2.0);
+                let sz = vec2(w as f32 * k, h as f32 * k);
+                ui.add(egui::Image::new((id, sz)).rounding(egui::Rounding::same(6.0)));
+            } else if !alt.is_empty() && false {
+                ui.label(RichText::new(alt).color(pal.muted));
+            }
+        } else { run.push(s); }
+    }
+    flush(ui, &mut run);
 }
 
 pub fn render(ui: &mut egui::Ui, pal: &Palette, blocks: &[Block], tex: Tex) {
@@ -276,12 +254,12 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, blocks: &[Block], tex: Tex) {
             }
             Block::Rule => { let y = ui.cursor().top() + 4.0; ui.painter().line_segment([egui::pos2(ui.min_rect().left(), y), egui::pos2(ui.max_rect().right(), y)], Stroke::new(1.0_f32, pal.line())); ui.add_space(10.0); }
             Block::Table(rows) => {
-                egui::ScrollArea::horizontal().id_source(rows.as_ptr() as usize).show(ui, |ui| { egui::Grid::new(("md-table", rows.len(), rows.first().map_or(0, |r| r.len()))).striped(false).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
+                egui::Grid::new(("md-table", rows.len(), rows.first().map_or(0, |r| r.len()))).striped(false).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
                     for (i, r) in rows.iter().enumerate() {
                         for c in r { ui.vertical(|ui| spans_ui(ui, pal, tex, c, 18.0, if i == 0 { pal.text } else { pal.text2 }, i == 0)); }
                         ui.end_row();
                     }
-                }); });
+                });
             }
         }
     }
@@ -290,17 +268,6 @@ pub fn render(ui: &mut egui::Ui, pal: &Palette, blocks: &[Block], tex: Tex) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn verlinkte_icons_in_einer_zeile() {
-        let md = "<p>\n<a href=\"https://a.example\">\n<img src=\"https://x/1.png\" width=\"60\">\n</a>\n<a href=\"https://b.example\"><img src=\"https://x/2.png\"></a>\n</p>\n";
-        let b = parse(md);
-        assert_eq!(b.len(), 1, "{b:?}");
-        let Block::Para(s) = &b[0] else { panic!("{b:?}") };
-        let imgs: Vec<_> = s.iter().filter_map(|x| match x { Span::Image { link, width, .. } => Some((link.clone(), *width)), _ => None }).collect();
-        assert_eq!(imgs, vec![(Some("https://a.example".into()), Some((60.0, false))), (Some("https://b.example".into()), None)]);
-        assert!(!s[..s.len() - 1].iter().any(|x| matches!(x, Span::Break)), "{s:?}");
-    }
-
     #[test]
     fn parses_modrinth_style_markdown() {
         let md = "# Titel\n\nText mit **fett**, `code` und [Link](https://example.com).\n\n- eins\n- zwei\n  - innen\n\n1. a\n2. b\n\n<p align=\"center\"><img src=\"https://cdn.modrinth.com/x.png\" alt=\"x\"></p>\n\n![bild](https://example.com/b.png)\n\n```\nlet x = 1;\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";

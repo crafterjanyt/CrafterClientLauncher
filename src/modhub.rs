@@ -388,71 +388,6 @@ pub fn install(inst_dir: &Path, project: &str, mc: &str, ty: PType, world_dir: O
     Ok(plan.into_iter().map(|p| p.name).collect())
 }
 
-fn content_dir(inst_dir: &Path, ty: PType) -> PathBuf {
-    inst_dir.join(match ty { PType::ResourcePack => "resourcepacks", PType::Shader => "shaderpacks", PType::DataPack => "datapacks", PType::Mod => "mods" })
-}
-
-/// Installierte Dateien eines Typs als (Dateiname ohne ".disabled", deaktiviert?, SHA-1).
-fn files_in(dir: &Path, ext: &str) -> Vec<(String, bool, String)> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
-    rd.flatten().filter_map(|e| {
-        let full = e.file_name().to_string_lossy().to_string();
-        let (name, off) = match full.strip_suffix(".disabled") { Some(n) => (n.to_string(), true), None => (full, false) };
-        if !name.to_lowercase().ends_with(ext) { return None; }
-        Some((name, off, cached_sha1(&e.path())?))
-    }).collect()
-}
-
-/// SHA-1 aller installierten Dateien, um die aktive Version in der Liste zu erkennen.
-pub fn installed_hashes(inst_dir: &Path, ty: PType) -> HashSet<String> {
-    files_in(&content_dir(inst_dir, ty), ty.ext()).into_iter().map(|f| f.2).collect()
-}
-
-/// Installiert genau diese Version und ersetzt eine vorhandene desselben Projekts (bleibt ggf. deaktiviert).
-/// Gibt die Dateinamen zurück (Hauptdatei zuerst, dann neu installierte Abhängigkeiten).
-pub fn install_version(inst_dir: &Path, project: &str, version: &str, mc: &str, ty: PType) -> Result<Vec<String>> {
-    if !valid_id(project) || !valid_id(version) { bail!("Ungültige Version."); }
-    if ty == PType::DataPack { bail!("Bei Data Packs ist kein Versionswechsel möglich."); }
-    let ver = fetch_json(&format!("{BASE}/version/{version}"))?;
-    if ver["project_id"].as_str() != Some(project) { bail!("Die Version gehört nicht zu diesem Projekt."); }
-    let dir = content_dir(inst_dir, ty);
-    std::fs::create_dir_all(&dir)?;
-    // erst die alten Dateien bestimmen: ohne Antwort von Modrinth wird nichts angefasst (sonst doppelte Mods)
-    let files = files_in(&dir, ty.ext());
-    let meta = lookup_meta(&files.iter().map(|f| f.2.clone()).collect::<Vec<_>>())?;
-    let old: Vec<_> = files.iter().filter(|f| meta.get(&f.2).is_some_and(|m| m.project_id == project)).collect();
-    let p = plan_file(&ver, ty.ext())?;
-    // liegt unter dem Namen eine deaktivierte Datei, ohne dass eine aktive existiert, bleibt sie deaktiviert
-    let disabled = !old.is_empty() && old.iter().all(|f| f.1);
-    fetch_to(&dir, &p)?;
-    match old.first() {
-        Some(f) => {
-            let file = if f.1 { format!("{}.disabled", f.0) } else { f.0.clone() };
-            swap_file(&dir, &file, disabled, &p.name)?;
-        }
-        None => {}
-    }
-    for f in old.iter().skip(1) {
-        let file = if f.1 { format!("{}.disabled", f.0) } else { f.0.clone() };
-        if !file.eq_ignore_ascii_case(&p.name) && !(disabled && file.eq_ignore_ascii_case(&format!("{}.disabled", p.name))) {
-            std::fs::remove_file(dir.join(file))?;
-        }
-    }
-    let mut out = vec![p.name];
-    if ty == PType::Mod {
-        let mut have = installed_projects(&dir);
-        have.insert(FABRIC_API_ID.to_string());
-        have.insert(project.to_string());
-        for dep in ver["dependencies"].as_array().cloned().unwrap_or_default() {
-            if dep["dependency_type"] != "required" { continue; }
-            let Some(pid) = dep["project_id"].as_str() else { continue };
-            if have.contains(pid) { continue; }
-            out.extend(install(inst_dir, pid, mc, PType::Mod, None)?);
-        }
-    }
-    Ok(out)
-}
-
 // ---------- Projektseite ----------
 
 #[allow(dead_code)]
@@ -474,9 +409,6 @@ pub struct Project {
     pub links: Vec<(String, String)>,
     pub license: String,
     pub updated: u64,
-    pub published: u64,
-    /// Galerie: (URL, Titel, Beschreibung)
-    pub gallery: Vec<(String, String, String)>,
 }
 
 pub fn project(id: &str) -> Result<Project> {
@@ -507,19 +439,11 @@ pub fn project(id: &str) -> Result<Project> {
         links,
         license: p["license"]["id"].as_str().filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| str_of(&p["license"], "name")),
         updated: parse_ts(p["updated"].as_str().unwrap_or("")),
-        published: parse_ts(p["published"].as_str().unwrap_or("")),
-        gallery: {
-            let mut g: Vec<&Value> = p["gallery"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-            g.sort_by_key(|x| (x["featured"] != true, x["ordering"].as_i64().unwrap_or(0)));
-            g.iter().filter_map(|x| Some((x["url"].as_str()?.to_string(), str_of(x, "title"), str_of(x, "description")))).collect()
-        },
     })
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Ver {
-    pub id: String,
-    pub sha1: String,
     pub name: String,
     pub number: String,
     /// release | beta | alpha
@@ -530,8 +454,6 @@ pub struct Ver {
     pub published: u64,
     pub file: String,
     pub size: u64,
-    /// Markdown
-    pub changelog: String,
 }
 
 /// Versionen eines Projekts für die Minecraft-Version der Instanz (neueste zuerst).
@@ -539,27 +461,11 @@ pub fn versions(project: &str, mc: &str, ty: PType) -> Result<Vec<Ver>> {
     if !valid_id(project) { bail!("Ungültiges Projekt."); }
     let mut list = versions_of(project, mc, Some(ty.loaders()))?;
     if list.is_empty() && ty != PType::Mod { list = versions_of(project, mc, None)?; }
-    Ok(list.iter().take(60).map(ver_of).collect())
-}
-
-/// Alle Versionen ohne Filter (neueste zuerst), auch die nicht passenden.
-pub fn all_versions(project: &str) -> Result<Vec<Ver>> {
-    if !valid_id(project) { bail!("Ungültiges Projekt."); }
-    let list = fetch_json(&format!("{BASE}/project/{project}/version"))?;
-    Ok(list.as_array().map(|a| a.iter().take(200).map(ver_of).collect()).unwrap_or_default())
-}
-
-pub fn compatible(v: &Ver, mc: &str, ty: PType) -> bool {
-    v.game_versions.iter().any(|g| g == mc) && (ty != PType::Mod || v.loaders.iter().any(|l| ty.loaders().contains(&l.as_str())))
-}
-
-fn ver_of(v: &Value) -> Ver {
     let strs = |v: &Value| -> Vec<String> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default() };
+    Ok(list.iter().take(60).map(|v| {
         let files = v["files"].as_array().cloned().unwrap_or_default();
         let f = files.iter().find(|f| f["primary"] == true).or_else(|| files.first());
         Ver {
-            id: str_of(v, "id"),
-            sha1: f.map(|f| str_of(&f["hashes"], "sha1")).unwrap_or_default(),
             name: str_of(v, "name"),
             number: str_of(v, "version_number"),
             kind: str_of(v, "version_type"),
@@ -569,8 +475,8 @@ fn ver_of(v: &Value) -> Ver {
             published: parse_ts(v["date_published"].as_str().unwrap_or("")),
             file: f.map(|f| str_of(f, "filename")).unwrap_or_default(),
             size: f.and_then(|f| f["size"].as_u64()).unwrap_or(0),
-            changelog: str_of(v, "changelog"),
         }
+    }).collect())
 }
 
 // ---------- Alle Mods aktualisieren ----------
