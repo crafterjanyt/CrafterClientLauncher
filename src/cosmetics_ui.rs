@@ -41,12 +41,18 @@ pub struct CosState {
     pub edit: Option<CosEdit>,
     pub wings: super::wings_ui::WingsState,
     pub loaded: bool,
+    /// Zoom der Vorschau in Prozent
+    pub zoom: u32,
+    /// Abstand bis zur ersten Kartenreihe (damit der Vorschau-Kasten auf gleicher Höhe beginnt)
+    pub grid_off: f32, pub grid_top: f32, pub skin_top: f32, pub card_h: f32,
+    pub skin_cat: u8, pub skin_query: String,
 }
 
 impl CosState {
     pub fn new() -> Self {
         Self { tab: CosTab::Cape, items: vec![], selected: None, cat: CapeCat::Own, query: String::new(), favs: Default::default(), vanilla: vec![], hover: None,
-            viewer: Viewer::new(150.0, 8.0), view_tex: None, edit: None, wings: super::wings_ui::WingsState { open_own: true, ..Default::default() }, loaded: false }
+            viewer: Viewer::new(150.0, 8.0), view_tex: None, edit: None, wings: super::wings_ui::WingsState { open_own: true, ..Default::default() }, loaded: false,
+            zoom: ZOOM_DEFAULT, card_h: 0.0, grid_off: 90.0, grid_top: 150.0, skin_top: 90.0, skin_cat: 0, skin_query: String::new() }
     }
 }
 
@@ -99,6 +105,31 @@ pub(super) fn anim_badge(p: &egui::Painter, card: Rect, green: Color32) {
     let b = Rect::from_min_size(card.min + vec2(6.0, 6.0), vec2(66.0, 18.0));
     p.rect_filled(b, Rounding::same(9.0), green);
     p.text(b.center(), Align2::CENTER_CENTER, "ANIMIERT", display_bold(8.0), Color32::WHITE);
+}
+
+/// Standard-Zoom in Prozent
+pub(super) const ZOOM_DEFAULT: u32 = 70;
+
+/// Kameraabstand für die großen Vorschauen: Die Figur bleibt gleich groß, auch wenn der Kasten kürzer ist
+/// (erst bei sehr kleinem Fenster schrumpft sie mit).
+pub(super) fn preview_dist(zoom: u32, rect_h: f32) -> f32 {
+    crate::skinmesh::CAM_DIST * 100.0 / zoom as f32 * rect_h.max(560.0) / 652.0
+}
+
+/// Zoom-Knöpfe links oben im Vorschaukasten (liegen über dem Kasten, ohne das Layout zu verschieben)
+pub(super) fn zoom_buttons(ui: &mut egui::Ui, pal: &crate::theme::Palette, frame: Rect, zoom: &mut u32) {
+    for (n, label) in ["-", "+"].into_iter().enumerate() {
+        let r = Rect::from_min_size(frame.min + vec2(10.0 + n as f32 * 36.0, 10.0), vec2(30.0, 30.0));
+        let resp = ui.interact(r, ui.id().with(("zoom", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(r, Rounding::same(7.0), if resp.hovered() { pal.pill_hover } else { pal.pill });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(14.0), pal.text);
+        if resp.clicked() { *zoom = if n == 0 { zoom.saturating_sub(10).max(60) } else { (*zoom + 10).min(160) }; }
+    }
+    let r = Rect::from_min_size(frame.min + vec2(82.0, 10.0), vec2(96.0, 30.0));
+    let resp = ui.interact(r, ui.id().with("zoom-default"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    ui.painter().rect_filled(r, Rounding::same(7.0), if resp.hovered() { pal.pill_hover } else { pal.pill });
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, "STANDARD", display_bold(10.0), pal.text);
+    if resp.clicked() { *zoom = ZOOM_DEFAULT; }
 }
 
 fn draw_cape(p: &egui::Painter, rect: Rect, tex: &TextureHandle) {
@@ -226,25 +257,30 @@ impl App {
         ui::heading(ui, &pal, "COSMETICS");
         ui.add_space(8.0);
         let body_h = (avail.y - 74.0).max(300.0);
-        let left_w = (avail.x * 0.4).clamp(340.0, 480.0);
+        let left_w = (avail.x * 0.32).clamp(300.0, 360.0);
         enum Act { Select(Option<String>), Add, Folder, Edit, Tab(CosTab), Cat(CapeCat), Fav(String), Mojang(Option<String>), Wing(super::wings_ui::WAct) }
         let mut acts: Vec<Act> = vec![];
         let now = crate::ui::anim_time(ctx);
         let anim_on = self.prefs.skin_anim;
 
         ui.horizontal_top(|ui| {
+            let row_top = ui.cursor().min.y;
             // ---- links: Figur von hinten mit der gewählten Cape ----
             ui.allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Center), |ui| {
-                ui.add_space(60.0);
-                let fig_h = (body_h - 270.0).clamp(220.0, 520.0);
-                let (rect, _) = ui.allocate_exact_size(vec2(left_w, fig_h), Sense::hover());
+                // Kasten beginnt bündig mit der Tab-Leiste und endet mit der zweiten Kartenreihe (Abstand 12)
+                let rows_end = if self.cos.card_h > 0.0 { self.cos.grid_top + 2.0 * self.cos.card_h + 12.0 } else { 560.0 + self.cos.grid_top };
+                let box_h = rows_end.min(body_h - 8.0).max(330.0);
+                let frame = Rect::from_min_size(ui.cursor().min, vec2(left_w, box_h));
+                ui.painter().rect(frame, Rounding::same(14.0), pal.card(), Stroke::new(1.0_f32, pal.line()));
+                ui.add_space(8.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(left_w, box_h - 86.0 + ui.spacing().item_spacing.y), Sense::hover());
                 let sel_item = self.cos.selected.as_ref().and_then(|id| self.cos.items.iter().find(|i| &i.entry.id == id));
                 if let Some(t) = self.cos.view_tex.as_ref() {
                     if let Some(it) = sel_item { t.set_cape_frame(frame_at(now, it.entry.frames, it.entry.frame_ms)); }
                     self.cos.viewer.fixed_size = true;
-                    self.cos.viewer.show(ui, egui::Id::new("cos-viewer"), rect, t, anim_on, crate::skinmesh::CAM_DIST);
+                    self.cos.viewer.show(ui, egui::Id::new("cos-viewer"), rect, t, anim_on, preview_dist(self.cos.zoom, rect.height()));
                 }
-                ui.add_space(2.0);
+                zoom_buttons(ui, &pal, frame, &mut self.cos.zoom);
                 if self.cos.tab == CosTab::Wings { self.wings_side(ui, left_w, &mut |a| acts.push(Act::Wing(a))); } else { match sel_item {
                     Some(_) => {
                         ui.add_space(8.0);
@@ -273,6 +309,9 @@ impl App {
                     if resp.clicked() { acts.push(Act::Tab(t)); }
                 }
                 ui.add_space(10.0);
+                let head = ui.cursor().min.y - row_top;
+                let top = head + self.cos.grid_off;
+                if (top - self.cos.grid_top).abs() > 0.5 { self.cos.grid_top = top; ctx.request_repaint(); }
                 ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h - 52.0), |ui| {
                     match self.cos.tab {
                         CosTab::Cape => self.cape_sections(ui, ctx, now, &mut |a| match a { CAct::Select(s) => acts.push(Act::Select(s)), CAct::Add => acts.push(Act::Add), CAct::Folder => acts.push(Act::Folder), CAct::Cat(c) => acts.push(Act::Cat(c)), CAct::Fav(f) => acts.push(Act::Fav(f)), CAct::Mojang(m) => acts.push(Act::Mojang(m)) }),
@@ -341,6 +380,7 @@ impl App {
         });
         ui.add_space(10.0);
 
+        self.cos.grid_off = ui.cursor().min.y - ui.min_rect().top();
         // Karten bauen sich ihr Bild bei Bedarf selbst
         for i in 0..self.cos.items.len() {
             if self.cos.items[i].thumb.is_none() && !self.cos.items[i].tried {
@@ -383,9 +423,10 @@ impl App {
         }
 
         let gap = 12.0;
-        let cols = ((full + gap) / (128.0 + gap)).floor().max(2.0) as usize;
+        let cols = ((full + gap) / (148.0 + gap)).floor().max(2.0) as usize;
         let cw = (full - gap * (cols as f32 - 1.0)) / cols as f32;
         let ch = cw * 1.6;
+        if (self.cos.card_h - ch).abs() > 0.5 { self.cos.card_h = ch; ctx.request_repaint(); }
         let selected = self.cos.selected.clone();
         // Nur die Karte unter dem Mauszeiger läuft (spart Leistung)
         let mut hover = self.cos.hover.take();

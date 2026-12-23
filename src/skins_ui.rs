@@ -595,22 +595,21 @@ impl App {
     }
 
     /// Eine Skin-Karte (Figur, Name, Armstil). Gibt die Antwort für Klicks zurück.
-    fn skin_card(&self, ui: &mut egui::Ui, w: f32, tex: Option<&SkinTex>, name: &str, model: &str, selected: bool, h: f32) -> egui::Response {
+    fn skin_card(&self, ui: &mut egui::Ui, w: f32, tex: Option<&SkinTex>, name: &str, key: &str, selected: bool, h: f32) -> (egui::Response, bool) {
         let pal = &self.pal;
         let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let fill = if selected { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() };
-        ui.painter().rect(rect, Rounding::same(12.0), fill, Stroke::new(if selected { 1.8_f32 } else { 1.0_f32 }, if selected { pal.text } else { pal.line() }));
-        let fig = Rect::from_min_max(rect.min + vec2(6.0, 12.0), pos2(rect.right() - 6.0, rect.bottom() - 62.0));
+        ui.painter().rect(rect, Rounding::same(4.0), fill, Stroke::new(if selected { 1.8_f32 } else { 1.0_f32 }, if selected { pal.accent_text } else { pal.line() }));
+        let fig = Rect::from_min_max(rect.min + vec2(6.0, 12.0), pos2(rect.right() - 6.0, rect.bottom() - 60.0));
         if let Some(t) = tex { skin3d::draw_static(&ui.painter().with_clip_rect(rect), fig, t, -22.0, 10.0); }
-        if selected {
-            let c = pos2(rect.right() - 22.0, rect.top() + 22.0);
-            ui.painter().circle_filled(c, 13.0, Color32::WHITE);
-            ui::icon(ui.painter(), Icon::Check, Rect::from_center_size(c, vec2(16.0, 16.0)), Color32::from_rgb(20, 24, 32));
-        }
-        ui.painter().text(pos2(rect.center().x, rect.bottom() - 42.0), Align2::CENTER_CENTER, name, body(22.0), pal.text);
-        ui.painter().text(pos2(rect.center().x, rect.bottom() - 20.0), Align2::CENTER_CENTER, model_label(model), body(17.0), pal.muted);
-        resp
+        super::cosmetics_ui::card_name(&ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())), rect, name, body(19.0), pal.text);
+        let hb = Rect::from_min_size(pos2(rect.right() - 32.0, rect.top() + 4.0), vec2(28.0, 28.0));
+        let hr = ui.interact(hb, ui.id().with(("fav", key)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Favorit");
+        ui.painter().rect_filled(hb, Rounding::same(4.0), Color32::from_black_alpha(if hr.hovered() { 170 } else { 110 }));
+        if self.cos.favs.contains(key) { super::hub_ui::fill_heart(ui.painter(), hb.shrink(6.0), Color32::from_rgb(235, 80, 100)); }
+        else { super::hub_ui::draw_heart(ui.painter(), hb.shrink(6.0), Color32::WHITE); }
+        (resp, hr.clicked())
     }
 
     fn section_header(&mut self, ui: &mut egui::Ui, title: &str, collapsed: bool) -> bool {
@@ -623,129 +622,130 @@ impl App {
     }
 
     fn skins_library(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.cos.loaded { self.refresh_cosmetics(ctx); } // Favoriten laden
         let pal = self.pal.clone();
         let avail = ui.available_size();
         ui.add_space(26.0);
         ui::heading(ui, &pal, "SKINS");
         ui.add_space(8.0);
         let body_h = (avail.y - 74.0).max(300.0);
-        let tag_name = self.tag_name().unwrap_or_else(|| self.settings.player_name.clone()).to_uppercase();
         let anim_on = self.prefs.skin_anim;
-        let left_w = 300.0;
+        let left_w = (avail.x * 0.32).clamp(300.0, 360.0);
         enum Act { Select(String), SelectDefault(usize), Add, Edit, Search, Folder }
         let mut acts: Vec<Act> = vec![];
 
+        let mut toggle_fav: Option<String> = None;
         ui.horizontal_top(|ui| {
-            // ---- links: Vorschau ----
+            let row_top = ui.cursor().min.y;
+            // ---- links: Vorschau im Kasten ----
             ui.allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Center), |ui| {
-                let g = ui.painter().layout_no_wrap(tag_name.clone(), display_bold(11.0), pal.text);
-                let (tag, _) = ui.allocate_exact_size(g.size() + vec2(24.0, 16.0), Sense::hover());
-                ui.painter().rect_filled(tag, Rounding::same(4.0), Color32::from_black_alpha(190));
-                ui.painter().galley(tag.center() - g.size() / 2.0, g, Color32::WHITE);
-                ui.add_space(6.0);
-                let fig_h = (body_h - 240.0).clamp(220.0, 520.0);
-                let (rect, _) = ui.allocate_exact_size(vec2(left_w, fig_h), Sense::hover());
-                shadow(ui.painter(), pos2(rect.center().x, rect.bottom() - fig_h * 0.1), rect.width() * 0.26, 9.0, 0.45);
+                // Kasten beginnt bündig mit den oberen Buttons, die Unterkante bleibt wie bisher
+                let box_h = (body_h - 8.0).clamp(380.0, 600.0 + self.cos.skin_top);
+                let frame = Rect::from_min_size(ui.cursor().min, vec2(left_w, box_h));
+                ui.painter().rect(frame, Rounding::same(14.0), pal.card(), Stroke::new(1.0_f32, pal.line()));
+                ui.add_space(8.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(left_w, box_h - 132.0 + ui.spacing().item_spacing.y), Sense::hover());
                 if let (Some(t), Some((f, ms))) = (self.skins.view_tex.as_ref(), self.selected_cape_anim_pub()) { t.set_cape_frame(super::cosmetics_ui::frame_at(crate::ui::anim_time(ctx), f, ms)); }
                 if let Some(t) = self.skins.view_tex.as_ref() {
-                    self.skins.viewer.show(ui, egui::Id::new("skins-viewer"), rect, t, anim_on, crate::skinmesh::CAM_DIST);
+                    self.skins.viewer.fixed_size = true;
+                    self.skins.viewer.show(ui, egui::Id::new("skins-viewer"), rect, t, anim_on, super::cosmetics_ui::preview_dist(self.cos.zoom, rect.height()));
                 }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add_space((left_w - 150.0) / 2.0);
-                    ui::icon(ui.painter(), Icon::Move, Rect::from_center_size(ui.cursor().left_center() + vec2(8.0, 0.0), vec2(14.0, 14.0)), pal.muted);
-                    ui.add_space(20.0);
-                    ui.label(RichText::new("ZUM DREHEN ZIEHEN").font(display(10.0)).color(pal.muted));
-                });
-                if ui::pill_button_icon(ui, &pal, Icon::Rotate, "VORDER-/RÜCKSEITE", vec2(left_w - 56.0, 38.0), 11.0).clicked() {
+                super::cosmetics_ui::zoom_buttons(ui, &pal, frame, &mut self.cos.zoom);
+                if ui::pill_button_icon(ui, &pal, Icon::Rotate, "VORDER-/RÜCKSEITE", vec2(214.0, 38.0), 11.0).clicked() {
                     self.skins.back = !self.skins.back;
                     self.skins.viewer.target = Some(if self.skins.back { 152.0 } else { -28.0 });
                 }
-                if ui::pill_button_icon(ui, &pal, Icon::Brush, "SKIN BEARBEITEN", vec2(left_w - 56.0, 38.0), 11.0).clicked() { acts.push(Act::Edit); }
+                if ui::pill_button_icon(ui, &pal, Icon::Brush, "SKIN BEARBEITEN", vec2(214.0, 38.0), 11.0).clicked() { acts.push(Act::Edit); }
             });
 
             // ---- rechts: Bibliothek ----
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h), |ui| {
-                    let narrow = ui.available_width() < 700.0;
-                    let buttons = |ui: &mut egui::Ui, acts: &mut Vec<Act>| {
-                        if ui::pill_button(ui, &pal, "ORDNER", vec2(110.0, 36.0), 12.0).clicked() { acts.push(Act::Folder); }
-                        if ui::green_button(ui, &pal, "SKINS DURCHSUCHEN", vec2(230.0, 36.0), 12.0, true).clicked() { acts.push(Act::Search); }
-                    };
-                    if narrow {
-                        if self.section_header(ui, "GESPEICHERTE SKINS", self.skins.collapse_saved) { self.skins.collapse_saved = !self.skins.collapse_saved; }
-                        ui.horizontal(|ui| { let (a, b) = (&mut acts, ()); let _ = b; ui.with_layout(Layout::left_to_right(Align::Center), |ui| { ui.spacing_mut().item_spacing.x = 8.0; if ui::green_button(ui, &pal, "SKINS DURCHSUCHEN", vec2(220.0, 36.0), 12.0, true).clicked() { a.push(Act::Search); } if ui::pill_button(ui, &pal, "ORDNER", vec2(100.0, 36.0), 12.0).clicked() { a.push(Act::Folder); } }); });
-                    } else {
-                        ui.horizontal(|ui| {
-                            if self.section_header(ui, "GESPEICHERTE SKINS", self.skins.collapse_saved) { self.skins.collapse_saved = !self.skins.collapse_saved; }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { buttons(ui, &mut acts); });
-                        });
+                let full = ui.available_width() - 14.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for (n, label) in ["ALLE", "EIGENE", "FAVORITEN", "STANDARD"].into_iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(vec2(label.len() as f32 * 9.0 + 26.0, 36.0), Sense::click());
+                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                        let on = self.cos.skin_cat == n as u8;
+                        ui.painter().rect(r, Rounding::same(4.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.card() }, Stroke::new(if on { 1.6_f32 } else { 1.0_f32 }, if on { pal.accent_text } else { pal.line() }));
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(10.0), if on { pal.text } else { pal.text2 });
+                        if resp.clicked() { self.cos.skin_cat = n as u8; }
                     }
-                    ui.add_space(6.0);
-                    let gap = 12.0;
-                    let cols = (((ui.available_width() - 14.0) + gap) / (170.0 + gap)).floor().max(2.0) as usize;
-                    let cw = ((ui.available_width() - 14.0) - gap * (cols as f32 - 1.0)) / cols as f32;
-                    let ch = cw * 1.62;
+                });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    super::detail_ui::search_box(ui, &pal, &mut self.cos.skin_query, "Skins suchen …", if full >= 620.0 { full - 340.0 } else { full });
+                    if ui::green_button(ui, &pal, "SKINS DURCHSUCHEN", vec2(230.0, 36.0), 11.0, true).clicked() { acts.push(Act::Search); }
+                    if ui::pill_button(ui, &pal, "ORDNER", vec2(92.0, 36.0), 11.0).clicked() { acts.push(Act::Folder); }
+                });
+                ui.add_space(10.0);
+                let top = ui.cursor().min.y - row_top;
+                if (top - self.cos.skin_top).abs() > 0.5 { self.cos.skin_top = top; ctx.request_repaint(); }
 
-                    if !self.skins.collapse_saved {
-                        // Kacheln: erst „hinzufügen“, dann die gespeicherten Skins. Gewählte Standard-Skins gehören nicht dazu.
-                        let saved: Vec<usize> = self.skins.items.iter().enumerate().filter(|(_, it)| it.entry.source != "default").map(|(i, _)| i).collect();
-                        let n = saved.len() + 1;
-                        for row in 0..((n + cols - 1) / cols) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for c in 0..cols {
-                                    let i = row * cols + c;
-                                    if i >= n { break; }
-                                    if i == 0 {
+                ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h - top), |ui| {
+                    enum Tile { Add, Saved(usize), Def(usize) }
+                    let cat = self.cos.skin_cat;
+                    let q = self.cos.skin_query.to_lowercase();
+                    let mut tiles: Vec<Tile> = vec![];
+                    if q.is_empty() && cat <= 1 { tiles.push(Tile::Add); }
+                    for (i, it) in self.skins.items.iter().enumerate() {
+                        let fav = self.cos.favs.contains(&format!("skin-{}", it.entry.id));
+                        if it.entry.source != "default" && (cat <= 1 || (cat == 2 && fav)) && it.entry.name.to_lowercase().contains(&q) { tiles.push(Tile::Saved(i)); }
+                    }
+                    for (i, d) in self.skins.defaults.iter().enumerate() {
+                        let fav = self.cos.favs.contains(&format!("skindef-{}", d.skin.name));
+                        if (cat == 0 || cat == 3 || (cat == 2 && fav)) && d.skin.name.to_lowercase().contains(&q) { tiles.push(Tile::Def(i)); }
+                    }
+                    if tiles.is_empty() { ui.label(RichText::new("Hier ist noch nichts drin.").font(body(19.0)).color(pal.muted)); }
+
+                    let gap = 12.0;
+                    let cols = ((full + gap) / (148.0 + gap)).floor().max(2.0) as usize;
+                    let cw = (full - gap * (cols as f32 - 1.0)) / cols as f32;
+                    let ch = cw * 1.6;
+                    for row in tiles.chunks(cols) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for t in row {
+                                match t {
+                                    Tile::Add => {
                                         let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
                                         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                                        ui.painter().rect_filled(r, Rounding::same(12.0), if resp.hovered() { pal.ov(0.07) } else { pal.ov(0.03) });
-                                        dashed_rect(ui.painter(), r.shrink(1.0), Stroke::new(1.0_f32, pal.ov(0.25)));
-                                        ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(r.center() - vec2(0.0, 30.0), vec2(34.0, 34.0)), pal.text);
-                                        ui.painter().text(r.center() + vec2(0.0, 2.0), Align2::CENTER_CENTER, "SKIN HINZUFÜGEN", display_bold(10.0), pal.text);
-                                        let g = ui.painter().layout(String::from("PNG wählen oder hierher ziehen"), body(17.0), pal.muted, r.width() - 24.0);
-                                        ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.center().y + 16.0), g, pal.muted);
+                                        ui.painter().rect(r, Rounding::same(4.0), if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(1.0_f32, pal.line()));
+                                        ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(r.center() - vec2(0.0, 30.0), vec2(32.0, 32.0)), pal.text);
+                                        ui.painter().text(pos2(r.center().x, r.bottom() - 38.0), Align2::CENTER_CENTER, "Hochladen", body(20.0), pal.text);
+                                        ui.painter().text(pos2(r.center().x, r.bottom() - 18.0), Align2::CENTER_CENTER, "PNG", body(15.0), pal.muted);
                                         if resp.clicked() { acts.push(Act::Add); }
-                                    } else {
-                                        let it = &self.skins.items[saved[i - 1]];
+                                    }
+                                    Tile::Saved(i) => {
+                                        let it = &self.skins.items[*i];
+                                        let key = format!("skin-{}", it.entry.id);
                                         let sel = self.skins.selected.as_deref() == Some(&it.entry.id);
-                                        if self.skin_card(ui, cw, it.tex.as_ref(), &it.entry.name, &it.entry.model, sel, ch).clicked() { acts.push(Act::Select(it.entry.id.clone())); }
+                                        let (resp, fav) = self.skin_card(ui, cw, it.tex.as_ref(), &it.entry.name, &key, sel, ch);
+                                        if fav { toggle_fav = Some(key); } else if resp.clicked() { acts.push(Act::Select(it.entry.id.clone())); }
+                                    }
+                                    Tile::Def(i) => {
+                                        let d = &self.skins.defaults[*i];
+                                        let key = format!("skindef-{}", d.skin.name);
+                                        // in Benutzung, wenn der gewählte Skin dieselbe Datei ist
+                                        let sel = self.skins.items.iter().any(|it| Some(&it.entry.id) == self.skins.selected.as_ref()
+                                            && it.entry.sha256.as_deref() == Some(&crate::skinstore::sha256_hex(&d.skin.png)));
+                                        let (resp, fav) = self.skin_card(ui, cw, d.tex.as_ref(), &d.skin.name, &key, sel, ch);
+                                        if fav { toggle_fav = Some(key); } else if resp.clicked() { acts.push(Act::SelectDefault(*i)); }
                                     }
                                 }
-                            });
-                            ui.add_space(gap - 8.0);
-                        }
-                    }
-                    ui.add_space(14.0);
-                    if self.section_header(ui, "STANDARD-SKINS", self.skins.collapse_def) { self.skins.collapse_def = !self.skins.collapse_def; }
-                    ui.add_space(6.0);
-                    if !self.skins.collapse_def {
-                        if self.skins.defaults.is_empty() {
-                            ui.label(RichText::new("Die Standard-Skins erscheinen, sobald Minecraft einmal heruntergeladen wurde (Spielen starten).").color(pal.muted));
-                        }
-                        let n = self.skins.defaults.len();
-                        for row in 0..((n + cols - 1) / cols) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for c in 0..cols {
-                                    let i = row * cols + c;
-                                    if i >= n { break; }
-                                    let d = &self.skins.defaults[i];
-                                    // in Benutzung, wenn der gewählte Skin dieselbe Datei ist
-                                    let sel = self.skins.items.iter().any(|it| Some(&it.entry.id) == self.skins.selected.as_ref()
-                                        && it.entry.sha256.as_deref() == Some(&crate::skinstore::sha256_hex(&d.skin.png)));
-                                    if self.skin_card(ui, cw, d.tex.as_ref(), &d.skin.name, &d.skin.model, sel, ch).clicked() { acts.push(Act::SelectDefault(i)); }
-                                }
-                            });
-                            ui.add_space(gap - 8.0);
-                        }
+                            }
+                        });
+                        ui.add_space(gap - 8.0);
                     }
                     ui.add_space(24.0);
                 });
             });
         });
+        if let Some(id) = toggle_fav {
+            if !self.cos.favs.remove(&id) { self.cos.favs.insert(id); }
+            if let Err(e) = crate::util::write_json(&super::cosmetics_ui::favorites_file(), &serde_json::json!(self.cos.favs)) { self.say(e.to_string(), true); }
+        }
 
         for a in acts {
             match a {

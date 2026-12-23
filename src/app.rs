@@ -945,6 +945,7 @@ impl App {
                 // (ohne Konto: „Anmelden“, zum Anklicken)
                 let tag_img = self.skins.home_tag(tag.as_deref().unwrap_or("Anmelden"), tag.is_some());
                 if let Some(t) = self.skins.view_tex.as_ref() {
+                    self.skins.home_viewer.no_zoom = true;
                     self.skins.home_viewer.show_tag(ui, egui::Id::new("home-viewer"), canvas, t, anim, crate::skinmesh::CAM_DIST, Some(tag_img));
                 }
                 if tag.is_none() {

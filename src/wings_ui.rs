@@ -290,10 +290,12 @@ impl App {
         });
         ui.add_space(10.0);
 
+        self.cos.grid_off = ui.cursor().min.y - ui.min_rect().top();
         let gap = 12.0;
-        let cols = ((full + gap) / (128.0 + gap)).floor().max(2.0) as usize;
+        let cols = ((full + gap) / (148.0 + gap)).floor().max(2.0) as usize;
         let cw = (full - gap * (cols as f32 - 1.0)) / cols as f32;
         let ch = cw * 1.6;
+        if (self.cos.card_h - ch).abs() > 0.5 { self.cos.card_h = ch; ctx.request_repaint(); }
         let preview = true;
         let selected = self.cos.wings.selected.clone();
         let mut toggle_fav: Option<String> = None;

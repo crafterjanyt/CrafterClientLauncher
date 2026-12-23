@@ -484,11 +484,11 @@ pub fn snapshot(sk: &SkinTex, size: (usize, usize), ry: f32, rx: f32, dist: f32,
 }
 
 /// Drehbare, bewegte Vorschau: Ziehen dreht die Figur, dazwischen atmet sie und spielt zufällig eine Animation.
-pub struct Viewer { pub ry: f32, pub rx: f32, pub target: Option<f32>, pub neutral: bool, pub fixed_size: bool, t0: Option<f64>, cur: Option<(&'static str, f32)>, last: Option<&'static str>, next_at: f32, canvas: Canvas }
+pub struct Viewer { pub ry: f32, pub rx: f32, pub target: Option<f32>, pub neutral: bool, pub fixed_size: bool, pub no_zoom: bool, t0: Option<f64>, cur: Option<(&'static str, f32)>, last: Option<&'static str>, next_at: f32, canvas: Canvas }
 
 impl Viewer {
     pub fn new(ry: f32, rx: f32) -> Self {
-        Self { ry, rx, target: None, neutral: false, fixed_size: false, t0: None, cur: None, last: None, next_at: rand::thread_rng().gen_range(2.5..4.0), canvas: Canvas::default() }
+        Self { ry, rx, target: None, neutral: false, fixed_size: false, no_zoom: false, t0: None, cur: None, last: None, next_at: rand::thread_rng().gen_range(2.5..4.0), canvas: Canvas::default() }
     }
 
     /// Wo das Namensschild beim letzten Zeichnen auf dem Bildschirm lag
@@ -549,10 +549,13 @@ impl Viewer {
             crate::ui::anim_repaint(ui.ctx(), std::time::Duration::from_secs_f64(((ms - t % ms) / 1000.0).max(0.004)));
         }
         // Breite Flügel: Kamera rückt zurück, damit sie nicht abgeschnitten werden (neben dem Rahmen ist 60 Punkte Platz)
-        // Cosmetics: Figur etwas kleiner und immer gleich groß, dafür eine größere Zeichenfläche (links bis zur Seitenleiste)
+        // Cosmetics: Figur etwas kleiner und immer gleich groß, dafür eine Zeichenfläche innerhalb des Kastens
         let (dist, painter) = if self.fixed_size {
-            let area = Rect::from_min_max(pos2(rect.left() - 40.0, rect.top() - 70.0), pos2(rect.right() + 10.0, rect.bottom() + 40.0));
-            (dist * 1.15, ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(area))
+            let area = Rect::from_min_max(pos2(rect.left() + 2.0, rect.top() - 6.0), pos2(rect.right() - 2.0, rect.bottom()));
+            (dist * 1.1, ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(area))
+        } else if self.no_zoom {
+            // Startseite: bei großen Wings nicht herauszoomen
+            (dist, ui.painter().with_clip_rect(rect.expand(160.0)))
         } else {
             (sk.fit_dist(dist, rect, 56.0), ui.painter().with_clip_rect(rect.expand(60.0)))
         };
