@@ -484,11 +484,11 @@ pub fn snapshot(sk: &SkinTex, size: (usize, usize), ry: f32, rx: f32, dist: f32,
 }
 
 /// Drehbare, bewegte Vorschau: Ziehen dreht die Figur, dazwischen atmet sie und spielt zufällig eine Animation.
-pub struct Viewer { pub ry: f32, pub rx: f32, pub target: Option<f32>, pub neutral: bool, t0: Option<f64>, cur: Option<(&'static str, f32)>, last: Option<&'static str>, next_at: f32, canvas: Canvas }
+pub struct Viewer { pub ry: f32, pub rx: f32, pub target: Option<f32>, pub neutral: bool, pub fixed_size: bool, t0: Option<f64>, cur: Option<(&'static str, f32)>, last: Option<&'static str>, next_at: f32, canvas: Canvas }
 
 impl Viewer {
     pub fn new(ry: f32, rx: f32) -> Self {
-        Self { ry, rx, target: None, neutral: false, t0: None, cur: None, last: None, next_at: rand::thread_rng().gen_range(2.5..4.0), canvas: Canvas::default() }
+        Self { ry, rx, target: None, neutral: false, fixed_size: false, t0: None, cur: None, last: None, next_at: rand::thread_rng().gen_range(2.5..4.0), canvas: Canvas::default() }
     }
 
     /// Wo das Namensschild beim letzten Zeichnen auf dem Bildschirm lag
@@ -549,7 +549,7 @@ impl Viewer {
             crate::ui::anim_repaint(ui.ctx(), std::time::Duration::from_secs_f64(((ms - t % ms) / 1000.0).max(0.004)));
         }
         // Breite Flügel: Kamera rückt zurück, damit sie nicht abgeschnitten werden (neben dem Rahmen ist 60 Punkte Platz)
-        let dist = sk.fit_dist(dist, rect, 56.0);
+        let dist = if self.fixed_size { dist } else { sk.fit_dist(dist, rect, 56.0) };
         draw_figure(&ui.painter().with_clip_rect(rect.expand(60.0)), rect, sk, self.ry, self.rx, b, &anim, dist, &mut self.canvas)
     }
 }

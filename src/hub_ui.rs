@@ -955,17 +955,31 @@ impl App {
     }
 }
 
-pub(super) fn draw_heart(p: &egui::Painter, r: Rect, col: Color32) {
-    // Klassische Herzkurve; Breite ≈ 32, Höhe ≈ 29 Einheiten, vertikal um die Mitte (-2.5) korrigiert.
+fn heart_points(r: Rect) -> Vec<egui::Pos2> {
     let c = r.center();
     let k = r.width() * 0.92 / 32.0;
-    let pts: Vec<egui::Pos2> = (0..=96).map(|i| {
+    (0..=96).map(|i| {
         let t = i as f32 / 96.0 * std::f32::consts::TAU;
         let x = 16.0 * t.sin().powi(3);
         let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
         pos2(c.x + x * k, c.y - (y + 2.5) * k)
-    }).collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.7_f32, col)));
+    }).collect()
+}
+
+pub(super) fn draw_heart(p: &egui::Painter, r: Rect, col: Color32) {
+    p.add(egui::Shape::line(heart_points(r), Stroke::new(1.7_f32, col)));
+}
+
+/// Ausgefülltes Herz. Fächer aus Dreiecken, weil die Form oben eingekerbt (nicht konvex) ist.
+pub(super) fn fill_heart(p: &egui::Painter, r: Rect, col: Color32) {
+    let pts = heart_points(r);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(r.center(), col);
+    for q in &pts { mesh.colored_vertex(*q, col); }
+    for i in 1..pts.len() as u32 { mesh.add_triangle(0, i, i + 1); }
+    p.add(egui::Shape::mesh(mesh));
+    // Umriss glättet den Rand
+    draw_heart(p, r, col);
 }
 
 fn draw_download(p: &egui::Painter, r: Rect, col: Color32) {

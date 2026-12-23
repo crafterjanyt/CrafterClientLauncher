@@ -414,6 +414,8 @@ impl App {
             ui.allocate_rect(r, Sense::click());
             ui.painter().rect_filled(r, 0.0, crate::theme::with_alpha(0, 0, 0, 150));
         });
+        // Klick daneben darf die Abdunkelung nicht vor den Dialog holen
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new("wing-dlg")));
         enum A { Pick, Save, Delete }
         let mut act: Option<A> = None;
         let mut keep = true;

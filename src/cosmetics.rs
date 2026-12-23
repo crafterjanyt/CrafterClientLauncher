@@ -331,7 +331,7 @@ impl CapeLibrary {
             let id = format!("official-{oid}");
             let sha = hex::encode(Sha256::digest(png));
             let name = clean_name(name);
-            let category = if cat == "creators" { "creators" } else { "crafterclient" };
+            let category = match cat.as_str() { "creators" => "creators", "vanilla" => "vanilla", _ => "crafterclient" };
             let idx = match d.capes.iter().position(|c| c.id == id) {
                 Some(i) => i,
                 None => {

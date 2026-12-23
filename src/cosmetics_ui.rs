@@ -8,7 +8,7 @@ pub enum CosTab { Cape, Pet, Wings, Head }
 
 /// Kategorien im Cape-Bereich
 #[derive(PartialEq, Clone, Copy)]
-pub enum CapeCat { Own, Fav, Client, Creator, Vanilla, Community }
+pub enum CapeCat { All, Own, Fav, Client, Creator, Vanilla, Community }
 
 /// Mojang-Cape des Kontos: (ID, Name, aktiv, Bild)
 type Vanilla = (String, String, bool, Option<TextureHandle>);
@@ -214,41 +214,24 @@ impl App {
         enum Act { Select(Option<String>), Add, Folder, Edit, Tab(CosTab), Cat(CapeCat), Fav(String), Mojang(Option<String>), Wing(super::wings_ui::WAct) }
         let mut acts: Vec<Act> = vec![];
         let now = crate::ui::anim_time(ctx);
-        let tag_name = self.tag_name().unwrap_or_else(|| self.settings.player_name.clone()).to_uppercase();
         let anim_on = self.prefs.skin_anim;
 
         ui.horizontal_top(|ui| {
             // ---- links: Figur von hinten mit der gewählten Cape ----
             ui.allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Center), |ui| {
-                let top_left = ui.cursor().min;
-                let g = ui.painter().layout_no_wrap(tag_name.clone(), display_bold(11.0), pal.text);
-                let (tag, _) = ui.allocate_exact_size(g.size() + vec2(24.0, 16.0), Sense::hover());
-                ui.painter().rect_filled(tag, Rounding::same(4.0), Color32::from_black_alpha(190));
-                ui.painter().galley(tag.center() - g.size() / 2.0, g, Color32::WHITE);
-                ui.add_space(6.0);
-                let fig_h = (body_h - 250.0).clamp(220.0, 520.0);
+                ui.add_space(60.0);
+                let fig_h = (body_h - 270.0).clamp(220.0, 520.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(left_w, fig_h), Sense::hover());
                 let sel_item = self.cos.selected.as_ref().and_then(|id| self.cos.items.iter().find(|i| &i.entry.id == id));
                 if let Some(t) = self.cos.view_tex.as_ref() {
                     if let Some(it) = sel_item { t.set_cape_frame(frame_at(now, it.entry.frames, it.entry.frame_ms)); }
+                    self.cos.viewer.fixed_size = true;
                     self.cos.viewer.show(ui, egui::Id::new("cos-viewer"), rect, t, anim_on, crate::skinmesh::CAM_DIST);
-                }
-                for (n, (t, label)) in [(CosTab::Cape, "CAPES"), (CosTab::Pet, "PETS"), (CosTab::Wings, "WINGS"), (CosTab::Head, "HEAD")].into_iter().enumerate() {
-                    let r = Rect::from_min_size(top_left + vec2(0.0, n as f32 * 42.0), vec2(78.0, 36.0));
-                    let resp = ui.interact(r, egui::Id::new(("cos-tab", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-                    let on = self.cos.tab == t;
-                    ui.painter().rect_filled(r, Rounding::same(7.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.pill });
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(10.0), if on { pal.text } else { pal.text2 });
-                    if resp.clicked() { acts.push(Act::Tab(t)); }
                 }
                 ui.add_space(2.0);
                 if self.cos.tab == CosTab::Wings { self.wings_side(ui, left_w, &mut |a| acts.push(Act::Wing(a))); } else { match sel_item {
-                    Some(it) => {
-                        ui.label(RichText::new(&it.entry.name).font(body(22.0)).color(pal.text));
-                        let e = &it.entry;
-                        let info = if e.frames > 1 { format!("{} · {}×{} · {} Bilder · {} FPS", C::tier_label(e.width), e.width, e.height, e.frames, C::fps(e.frame_ms)) } else { format!("{} · {}×{}", C::tier_label(e.width), e.width, e.height) };
-                        ui.label(RichText::new(info).font(body(17.0)).color(pal.muted));
-                        ui.add_space(4.0);
+                    Some(_) => {
+                        ui.add_space(8.0);
                         if ui::pill_button_icon(ui, &pal, Icon::Brush, "CAPE BEARBEITEN", vec2(left_w - 56.0, 38.0), 11.0).clicked() { acts.push(Act::Edit); }
                     }
                     None => { ui.label(RichText::new("Kein Cape ausgewählt.").font(body(19.0)).color(pal.muted)); }
@@ -258,7 +241,19 @@ impl App {
             // ---- rechts: Bibliothek ----
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (t, label) in [(CosTab::Cape, "CAPES"), (CosTab::Pet, "PETS"), (CosTab::Wings, "WINGS"), (CosTab::Head, "HEAD")] {
+                        let (r, resp) = ui.allocate_exact_size(vec2(104.0, 40.0), Sense::click());
+                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                        let on = self.cos.tab == t;
+                        ui.painter().rect(r, Rounding::same(8.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.pill }, Stroke::new(1.6_f32, if on { pal.accent_text } else { pal.line() }));
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(11.0), if on { pal.text } else { pal.text2 });
+                        if resp.clicked() { acts.push(Act::Tab(t)); }
+                    }
+                });
+                ui.add_space(10.0);
+                ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h - 50.0), |ui| {
                     match self.cos.tab {
                         CosTab::Cape => self.cape_sections(ui, ctx, now, &mut |a| match a { CAct::Select(s) => acts.push(Act::Select(s)), CAct::Add => acts.push(Act::Add), CAct::Folder => acts.push(Act::Folder), CAct::Cat(c) => acts.push(Act::Cat(c)), CAct::Fav(f) => acts.push(Act::Fav(f)), CAct::Mojang(m) => acts.push(Act::Mojang(m)) }),
                         CosTab::Wings => self.wing_sections(ui, ctx, now, &mut |a| acts.push(Act::Wing(a))),
@@ -273,7 +268,7 @@ impl App {
         for a in acts {
             match a {
                 Act::Tab(t) => self.cos.tab = t,
-                Act::Cat(c) => { self.cos.cat = c; if c == CapeCat::Vanilla { self.refresh_capes_bg(ctx); } }
+                Act::Cat(c) => { self.cos.cat = c; if c == CapeCat::Vanilla || c == CapeCat::All { self.refresh_capes_bg(ctx); } }
                 Act::Fav(id) => {
                     if !self.cos.favs.remove(&id) { self.cos.favs.insert(id); }
                     if let Err(e) = crate::util::write_json(&favorites_file(), &serde_json::json!(self.cos.favs)) { self.say(e.to_string(), true); }
@@ -304,7 +299,7 @@ impl App {
         let cat = self.cos.cat;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for (c, label) in [(CapeCat::Own, "EIGENE"), (CapeCat::Fav, "FAVORITEN"), (CapeCat::Client, "CRAFTERCLIENT"), (CapeCat::Creator, "CREATOR"), (CapeCat::Vanilla, "VANILLA"), (CapeCat::Community, "COMMUNITY")] {
+            for (c, label) in [(CapeCat::All, "ALLE"), (CapeCat::Own, "EIGENE"), (CapeCat::Fav, "FAVORITEN"), (CapeCat::Client, "CRAFTERCLIENT"), (CapeCat::Creator, "CREATOR"), (CapeCat::Vanilla, "VANILLA"), (CapeCat::Community, "COMMUNITY")] {
                 let w = label.len() as f32 * 9.0 + 26.0;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
                 let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -335,28 +330,27 @@ impl App {
             }
         }
 
-        enum Tile { Upload, NoCape, Cape(usize), Mojang(usize) }
+        enum Tile { Upload, NoCape, Cape(usize) }
         let q = self.cos.query.to_lowercase();
         let mut tiles: Vec<Tile> = vec![];
         if q.is_empty() {
             if cat == CapeCat::Own { tiles.push(Tile::Upload); }
-            if cat == CapeCat::Own || cat == CapeCat::Vanilla { tiles.push(Tile::NoCape); }
+            if matches!(cat, CapeCat::All | CapeCat::Own | CapeCat::Vanilla) { tiles.push(Tile::NoCape); }
         }
         for (i, it) in self.cos.items.iter().enumerate() {
             let e = &it.entry;
             let creator = e.category.as_deref() == Some("creators");
+            let vanilla = e.category.as_deref() == Some("vanilla");
             let show = match cat {
+                CapeCat::All => true,
                 CapeCat::Own => !e.official,
                 CapeCat::Fav => self.cos.favs.contains(&e.id),
-                CapeCat::Client => e.official && !creator,
+                CapeCat::Client => e.official && !creator && !vanilla,
                 CapeCat::Creator => e.official && creator,
+                CapeCat::Vanilla => e.official && vanilla,
                 _ => false,
             };
             if show && e.name.to_lowercase().contains(&q) { tiles.push(Tile::Cape(i)); }
-        }
-        for (i, v) in self.cos.vanilla.iter().enumerate() {
-            let show = cat == CapeCat::Vanilla || (cat == CapeCat::Fav && self.cos.favs.contains(&format!("vanilla-{}", v.0)));
-            if show && v.1.to_lowercase().contains(&q) { tiles.push(Tile::Mojang(i)); }
         }
         if tiles.is_empty() {
             let t = match cat {
@@ -384,9 +378,8 @@ impl App {
                     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                     let sel = match t {
                         Tile::Upload => false,
-                        Tile::NoCape => selected.is_none() && (cat != CapeCat::Vanilla || !self.cos.vanilla.iter().any(|v| v.2)),
+                        Tile::NoCape => selected.is_none() && (!matches!(cat, CapeCat::All | CapeCat::Vanilla) || !self.cos.vanilla.iter().any(|v| v.2)),
                         Tile::Cape(i) => selected.as_deref() == Some(&self.cos.items[*i].entry.id),
-                        Tile::Mojang(i) => selected.is_none() && self.cos.vanilla[*i].2,
                     };
                     ui.painter().rect(rect, Rounding::same(4.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.accent_text } else { pal.line() }));
                     let ih = ch - 76.0;
@@ -406,13 +399,7 @@ impl App {
                         Tile::NoCape => {
                             ui::icon(ui.painter(), Icon::Ban, Rect::from_center_size(img.center(), vec2(36.0, 36.0)), pal.muted);
                             caption("Kein Cape", "");
-                            if resp.clicked() { out(if cat == CapeCat::Vanilla { CAct::Mojang(None) } else { CAct::Select(None) }); }
-                        }
-                        Tile::Mojang(i) => {
-                            let v = &self.cos.vanilla[*i];
-                            if let Some(t) = &v.3 { draw_cape(ui.painter(), img, t); }
-                            caption(&v.1, "Vanilla");
-                            fav = Some(format!("vanilla-{}", v.0));
+                            if resp.clicked() { out(if cat == CapeCat::Vanilla || (cat == CapeCat::All && self.cos.vanilla.iter().any(|v| v.2)) { CAct::Mojang(None) } else { CAct::Select(None) }); }
                         }
                         Tile::Cape(i) => {
                             let it = &self.cos.items[*i];
@@ -443,10 +430,11 @@ impl App {
                         let hr = ui.interact(h, ui.id().with(("fav", &id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Favorit");
                         let on = self.cos.favs.contains(&id);
                         ui.painter().rect_filled(h, Rounding::same(4.0), Color32::from_black_alpha(if hr.hovered() { 170 } else { 110 }));
-                        super::hub_ui::draw_heart(ui.painter(), h.shrink(6.0), if on { Color32::from_rgb(235, 80, 100) } else { Color32::WHITE });
+                        if on { super::hub_ui::fill_heart(ui.painter(), h.shrink(6.0), Color32::from_rgb(235, 80, 100)); }
+                        else { super::hub_ui::draw_heart(ui.painter(), h.shrink(6.0), Color32::WHITE); }
                         if hr.clicked() { out(CAct::Fav(id.clone())); }
                         else if resp.clicked() {
-                            out(match t { Tile::Mojang(i) => CAct::Mojang(Some(self.cos.vanilla[*i].0.clone())), _ => CAct::Select(Some(id)) });
+                            out(CAct::Select(Some(id)));
                         }
                     }
                 }
@@ -478,6 +466,8 @@ impl App {
             ui.allocate_rect(r, Sense::click());
             ui.painter().rect_filled(r, 0.0, crate::theme::with_alpha(0, 0, 0, 150));
         });
+        // Klick daneben darf die Abdunkelung nicht vor den Dialog holen
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::new("cos-edit")));
         enum A { Save, Delete, Replace }
         let mut act: Option<A> = None;
         let mut keep = true;
