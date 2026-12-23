@@ -18,5 +18,8 @@ pub const NEWS_URL: &str =
 pub const CAPES_URL: &str =
     "https://raw.githubusercontent.com/crafterjanyt/crafter-news/main/capes.json";
 #[allow(dead_code)]
+pub const WINGS_URL: &str =
+    "https://raw.githubusercontent.com/crafterjanyt/crafter-news/main/wings.json";
+#[allow(dead_code)]
 pub const SKINS_URL: &str =
     "https://raw.githubusercontent.com/crafterjanyt/crafter-news/main/skins.json";

@@ -248,7 +248,8 @@ impl App {
         match sel {
             Some(_) => {
                 ui.add_space(8.0);
-                if ui::pill_button_icon(ui, &pal, Icon::Brush, "WINGS BEARBEITEN", vec2(214.0_f32.min(left_w), 38.0), 11.0).clicked() { out(WAct::Edit); }
+                let official = self.cos.wings.items.iter().any(|i| i.entry.official() && Some(&i.entry.id) == self.cos.wings.selected.as_ref());
+                if !official && ui::pill_button_icon(ui, &pal, Icon::Brush, "WINGS BEARBEITEN", vec2(214.0_f32.min(left_w), 38.0), 11.0).clicked() { out(WAct::Edit); }
             }
             None => { ui.label(RichText::new("Keine Wings ausgewählt.").font(body(19.0)).color(pal.muted)); }
         }
@@ -311,7 +312,10 @@ impl App {
         }
         for (i, it) in self.cos.wings.items.iter().enumerate() {
             let show = match cat {
-                CapeCat::All | CapeCat::Own => true,
+                CapeCat::All => true,
+                CapeCat::Own => !it.entry.official(),
+                CapeCat::Client => it.entry.official() && it.entry.category() != "creators",
+                CapeCat::Creator => it.entry.official() && it.entry.category() == "creators",
                 CapeCat::Fav => self.cos.favs.contains(&format!("wing-{}", it.entry.id)),
                 _ => false,
             };

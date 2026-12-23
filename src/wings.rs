@@ -60,6 +60,9 @@ pub struct WingEntry {
 
 impl WingEntry {
     pub fn animated(&self) -> bool { self.frames > 1 }
+    /// Aus der wings.json im Netz (nicht selbst hochgeladen)
+    pub fn official(&self) -> bool { self.extra.get("official").and_then(Value::as_bool).unwrap_or(false) }
+    pub fn category(&self) -> &str { self.extra.get("category").and_then(Value::as_str).unwrap_or("") }
     /// Ordner dieser Wings („Name“ aus „Name/model.json“), bei alten Einträgen ohne Ordner `None`
     pub fn folder(&self) -> Option<&str> { self.model.split_once('/').map(|(f, _)| f) }
 }
@@ -344,6 +347,34 @@ impl WingStore {
         self.write(&d)
     }
 
+    /// Legt eine offizielle Wings an oder ersetzt sie. Schlägt das fehl, bleibt die alte erhalten.
+    fn put_official(&self, id: &str, name: &str, category: &str, sha: &str, files: NewWings) -> Result<()> {
+        let old = self.load();
+        let selected = old.selected.clone();
+        if let Some(w) = old.wings.iter().find(|w| w.id == id) {
+            if w.extra.get("sha").and_then(Value::as_str) == Some(sha) {
+                // Dateien unverändert: nur Name und Kategorie nachziehen
+                let mut d = self.load();
+                if let Some(w) = d.wings.iter_mut().find(|w| w.id == id) {
+                    w.name = clean_name(name);
+                    w.extra.insert("category".into(), category.into());
+                }
+                return self.write(&d);
+            }
+        }
+        let tmp_id = self.add(files)?;
+        self.remove(id)?;
+        let mut d = self.load();
+        if let Some(w) = d.wings.iter_mut().find(|w| w.id == tmp_id) {
+            w.id = id.into();
+            w.extra.insert("official".into(), true.into());
+            w.extra.insert("category".into(), category.into());
+            w.extra.insert("sha".into(), sha.into());
+        }
+        d.selected = selected; // Auswahl des Benutzers behalten
+        self.write(&d)
+    }
+
     pub fn select(&self, id: Option<&str>) -> Result<()> {
         let mut d = self.load();
         if let Some(i) = id { if !d.wings.iter().any(|w| w.id == i) { bail!("Diese Wings gibt es nicht (mehr)."); } }
@@ -362,6 +393,60 @@ impl WingStore {
         if d.selected.as_deref() == Some(id) { d.selected = None; }
         self.write(&d)
     }
+}
+
+/// Offizielle Wings aus wings.json laden und eintragen (Fehler/offline: nichts passiert)
+pub fn sync_official_from_web(store: &WingStore, url: &str) -> Result<()> {
+    use crate::util::client;
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+    if !url.to_lowercase().starts_with("https://") { return Ok(()); }
+    let host = url::Url::parse(url)?.host_str().unwrap_or("").to_string();
+    let res = client().get(url).timeout(Duration::from_secs(8)).send()?;
+    if !res.status().is_success() { return Ok(()); }
+    let data: Value = res.json()?;
+    let Some(list) = data.as_array().or_else(|| data["wings"].as_array()) else { return Ok(()) };
+
+    // Dateien nur vom selben Server
+    let get = |v: &Value, max: usize| -> Option<Vec<u8>> {
+        let u = url::Url::parse(v.as_str()?).ok()?;
+        if u.scheme() != "https" || u.host_str() != Some(&host) { return None; }
+        let r = client().get(u).timeout(Duration::from_secs(20)).send().ok()?;
+        if !r.status().is_success() { return None; }
+        let b = r.bytes().ok()?;
+        (b.len() <= max).then(|| b.to_vec())
+    };
+
+    let mut keep: Vec<String> = vec![];
+    for c in list.iter().take(40) {
+        let Some(oid) = c["id"].as_str().filter(|i| !i.is_empty() && i.len() <= 40 && i.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')) else { continue };
+        let id = format!("official-{oid}");
+        keep.push(id.clone()); // auch bei Ladefehlern: vorhandene Version nicht löschen
+        let name = c["name"].as_str().unwrap_or(oid);
+        let category = match c["category"].as_str() { Some("creator" | "creators") => "creators", _ => "crafterclient" };
+        let (Some(model), Some(texture)) = (get(&c["model"], W::MAX_MODEL_BYTES), get(&c["texture"], W::MAX_TEXTURE_BYTES)) else { continue };
+        let animation = if c["animation"].is_string() { match get(&c["animation"], W::MAX_SIDE_BYTES) { Some(a) => Some(a), None => continue } } else { None };
+        let mcmeta = if c["mcmeta"].is_string() { match get(&c["mcmeta"], W::MAX_SIDE_BYTES) { Some(m) => Some(String::from_utf8_lossy(&m).into_owned()), None => continue } } else { None };
+        let frame_ms = c["frameMs"].as_u64().map(|m| m as u32);
+
+        let mut h = Sha256::new();
+        for part in [&model[..], &texture[..], animation.as_deref().unwrap_or_default(), mcmeta.as_deref().unwrap_or("").as_bytes()] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part);
+        }
+        h.update(frame_ms.unwrap_or(0).to_le_bytes());
+        let sha = hex::encode(h.finalize());
+
+        let texture_ext = if c["texture"].as_str().unwrap_or("").to_lowercase().ends_with(".webp") { "webp" } else { "png" };
+        let files = NewWings { name: name.into(), model, texture, texture_ext: texture_ext.into(), mcmeta, animation, frame_ms, descriptor: None, select: false };
+        let _ = store.put_official(&id, name, category, &sha, files); // fehlerhafte Einträge überspringen
+    }
+
+    // aus der wings.json entfernte Wings löschen
+    for w in store.list().1 {
+        if w.official() && !keep.contains(&w.id) { store.remove(&w.id)?; }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

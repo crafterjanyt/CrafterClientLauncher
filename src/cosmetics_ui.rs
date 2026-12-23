@@ -204,8 +204,10 @@ impl App {
     /// Offizielle Capes im Hintergrund abgleichen
     pub(super) fn sync_official_bg(&self, ctx: &egui::Context) {
         let (tx, lib, ctx) = (self.tx.clone(), self.cape_lib.clone(), ctx.clone());
+        let wings = self.wing_store.clone();
         std::thread::spawn(move || {
-            if C::sync_official_from_web(&lib, config::CAPES_URL).is_ok() { let _ = tx.send(Msg::CosmeticsChanged); }
+            if C::sync_official_from_web(&lib, config::CAPES_URL).is_ok() { let _ = tx.send(Msg::CosmeticsChanged); ctx.request_repaint(); }
+            if crate::wings::sync_official_from_web(&wings, config::WINGS_URL).is_ok() { let _ = tx.send(Msg::CosmeticsChanged); }
             ctx.request_repaint();
         });
     }

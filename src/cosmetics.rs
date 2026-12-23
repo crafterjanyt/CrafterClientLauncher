@@ -20,7 +20,7 @@ pub const MIN_FRAME_MS: u32 = 20;
 pub const MAX_FRAME_MS: u32 = 1000;
 pub const DEFAULT_FRAME_MS: u32 = 100;
 pub const MAX_FILE_BYTES: usize = 48 * 1024 * 1024;
-pub const MAX_NAME_LEN: usize = 24;
+pub const MAX_NAME_LEN: usize = 40;
 
 pub fn clamp_frame_ms(ms: f64) -> u32 { if ms.is_finite() && ms > 0.0 { (ms.round() as u32).clamp(MIN_FRAME_MS, MAX_FRAME_MS) } else { DEFAULT_FRAME_MS } }
 pub fn fps(ms: u32) -> u32 { (1000.0 / ms.max(1) as f64).round().max(1.0) as u32 }

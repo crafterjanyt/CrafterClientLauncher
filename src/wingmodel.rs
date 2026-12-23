@@ -21,7 +21,7 @@ pub const MAX_ANIM_PIXELS: u64 = 15_728_640;
 pub const MAX_MODEL_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TEXTURE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SIDE_BYTES: usize = 1024 * 1024;
-pub const MAX_NAME_LEN: usize = 24;
+pub const MAX_NAME_LEN: usize = 40;
 
 /// Reihenfolge der Flächen (wie DIRS in wingmodel.js)
 pub const DIRS: [&str; 6] = ["north", "east", "south", "west", "up", "down"];
