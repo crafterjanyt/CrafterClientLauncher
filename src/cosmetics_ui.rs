@@ -181,7 +181,7 @@ impl App {
         let left_w = 300.0;
         enum Act { Select(Option<String>), Add, Folder, Edit, Tab(CosTab), Wing(super::wings_ui::WAct) }
         let mut acts: Vec<Act> = vec![];
-        let now = ctx.input(|i| i.time);
+        let now = crate::ui::anim_time(ctx);
         let tag_name = self.tag_name().unwrap_or_else(|| self.settings.player_name.clone()).to_uppercase();
         let anim_on = self.prefs.skin_anim;
 
@@ -373,7 +373,7 @@ impl App {
                                             let since = *h.since.get_or_insert(now);
                                             shown = &h.frames[frame_at(now - since, e.frames, e.frame_ms) % h.frames.len()];
                                             hovered_anim = Some(e.frame_ms);
-                                            ctx.request_repaint_after(until_next_frame(now - since, e.frame_ms));
+                                            crate::ui::anim_repaint(ctx, until_next_frame(now - since, e.frame_ms));
                                         }
                                     }
                                     draw_cape(ui.painter(), img, shown);
@@ -414,7 +414,7 @@ impl App {
         self.cos.hover = hover;
         // die Figur links: nur im Takt ihrer Cape neu zeichnen
         if self.cos.view_tex.as_ref().map(|t| t.cape_animated()).unwrap_or(false) {
-            if let Some((_, ms)) = self.selected_cape_anim() { ctx.request_repaint_after(until_next_frame(now, ms)); }
+            if let Some((_, ms)) = self.selected_cape_anim() { crate::ui::anim_repaint(ctx, until_next_frame(now, ms)); }
         }
     }
 
@@ -438,7 +438,7 @@ impl App {
         enum A { Save, Delete, Replace }
         let mut act: Option<A> = None;
         let mut keep = true;
-        let now = ctx.input(|i| i.time);
+        let now = crate::ui::anim_time(ctx);
         egui::Window::new("cos-edit").title_bar(false).resizable(false).collapsible(false).fixed_size([620.0, 430.0]).anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .frame(egui::Frame::none().fill(pal.surface).stroke(Stroke::new(1.0_f32, pal.line())).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(26.0)))
             .show(ctx, |ui| {
@@ -453,7 +453,7 @@ impl App {
                     let f = frame_at(now, d.meta.2, d.frame_ms);
                     draw_cape(ui.painter(), img, &frames[f % frames.len()]);
                     ui.painter().rect_stroke(img, 2.0, Stroke::new(1.0_f32, pal.line()));
-                    if d.meta.2 > 1 { ctx.request_repaint_after(Duration::from_millis(16)); }
+                    if d.meta.2 > 1 { crate::ui::anim_repaint(ctx, Duration::from_millis(16)); }
                 }
                 ui.vertical(|ui| {
                     ui.set_width(330.0);

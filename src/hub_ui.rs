@@ -59,7 +59,7 @@ fn fetch_img(url: &str, max: u32) -> Option<(usize, usize, Vec<u8>)> {
     decode_max(&bytes, max)
 }
 
-fn fmt_count(n: u64) -> String {
+pub(super) fn fmt_count(n: u64) -> String {
     if n >= 1_000_000 { return format!("{:.1} Mio.", n as f64 / 1e6).replace('.', ","); }
     let s = n.to_string();
     let mut out = String::new();
@@ -70,7 +70,7 @@ fn fmt_count(n: u64) -> String {
     out
 }
 
-fn rel_long(ts_ms: u64) -> String {
+pub(super) fn rel_long(ts_ms: u64) -> String {
     if ts_ms == 0 { return "–".into(); }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let s = now.saturating_sub(ts_ms) / 1000;
@@ -121,7 +121,7 @@ fn tag(ui: &mut egui::Ui, pal: &Palette, text: &str, col: Color32) {
     });
 }
 
-fn back_link(ui: &mut egui::Ui, pal: &Palette, text: &str) -> egui::Response {
+pub(super) fn back_link(ui: &mut egui::Ui, pal: &Palette, text: &str) -> egui::Response {
     let g = ui.painter().layout_no_wrap(text.to_string(), display(12.0), pal.muted);
     let gs = g.size();
     let (rect, resp) = ui.allocate_exact_size(vec2(gs.x + 26.0, 28.0), Sense::click());
@@ -160,11 +160,17 @@ pub struct ProjView {
     pub hit: Hit,
     /// Direkt aus der Instanz geöffnet: „Zurück“ führt zur Instanz statt zur Suche
     pub direct: bool,
-    /// 0 = Beschreibung, 1 = Versionen
+    /// 0 = Beschreibung, 1 = Versionen, 2 = Changelog, 3 = Galerie
     pub tab: u8,
     pub data: Option<Result<modhub::Project, String>>,
     pub blocks: Vec<crate::mdview::Block>,
     pub vers: Option<Result<Vec<modhub::Ver>, String>>,
+    /// Changelogs, je Version einmal geparst
+    pub logs: Vec<Vec<crate::mdview::Block>>,
+    /// SHA-1 der installierten Dateien (wird im Hintergrund ermittelt)
+    pub have: std::sync::Arc<Mutex<HashSet<String>>>,
+    /// vergrößertes Galeriebild
+    pub zoom: Option<usize>,
 }
 
 impl App {
@@ -343,7 +349,7 @@ impl App {
         self.spawn_project(ctx, &hit.id, &mc, ty);
         if let Some(b) = self.browse.as_mut() {
             b.hits.clear();
-            b.proj = Some(ProjView { hit, direct: true, tab: 0, data: None, blocks: vec![], vers: None });
+            b.proj = Some(ProjView { hit, direct: true, tab: 0, data: None, blocks: vec![], vers: None, logs: vec![], zoom: None, have: Default::default() });
         }
         self.browse_search(ctx);
     }
@@ -375,14 +381,52 @@ impl App {
         for u in urls.into_iter().take(40) { let _ = self.img(ctx, &format!("big:{u}")); }
     }
 
-    pub(super) fn on_mr_versions(&mut self, pid: String, res: Result<Vec<modhub::Ver>, String>) {
+    pub(super) fn on_mr_versions(&mut self, ctx: &egui::Context, pid: String, res: Result<Vec<modhub::Ver>, String>) {
         let Some(pv) = self.browse.as_mut().and_then(|b| b.proj.as_mut()) else { return };
-        if pv.hit.id == pid { pv.vers = Some(res); }
+        if pv.hit.id != pid { return; }
+        if let Ok(list) = &res { pv.logs = list.iter().map(|v| crate::mdview::parse(&v.changelog)).collect(); }
+        pv.vers = Some(res);
+        self.scan_installed(ctx);
+    }
+
+    /// Welche Dateien sind installiert? Hashen kann dauern, daher im Hintergrund.
+    pub(super) fn mark_installed(&mut self, ctx: &egui::Context, pid: &str) {
+        if let Some(b) = self.browse.as_mut() { b.done.insert(pid.to_string()); }
+        self.scan_installed(ctx);
+    }
+
+    fn scan_installed(&self, ctx: &egui::Context) {
+        let Some(b) = self.browse.as_ref() else { return };
+        let (Some(pv), Ok(dir)) = (b.proj.as_ref(), self.store.dir(&b.inst)) else { return };
+        let (have, ty, ctx) = (pv.have.clone(), b.ty, ctx.clone());
+        std::thread::spawn(move || {
+            let found = modhub::installed_hashes(&dir, ty);
+            if let Ok(mut h) = have.lock() { *h = found; }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Wechselt auf (oder installiert) genau diese Version.
+    fn browse_switch(&mut self, ctx: &egui::Context, pid: String, version: String) {
+        let Some(b) = self.browse.as_mut() else { return };
+        let Ok(dir) = self.store.dir(&b.inst) else { return };
+        if !b.installing.insert(pid.clone()) { return; }
+        b.notes.remove(&pid);
+        let (mc, ty) = (b.mc.clone(), b.ty);
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let res = modhub::install_version(&dir, &pid, &version, &mc, ty).map_err(|e| e.to_string());
+            let _ = tx.send(Msg::MrInstalled { pid, ty, world_name: None, res });
+            ctx.request_repaint();
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn project_ui(&self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette, b: &mut Browse, done: bool, install: &mut Option<Hit>, open: &mut Option<String>, back: &mut bool) {
+    fn project_ui(&self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette, b: &mut Browse, done: bool, install: &mut Option<Hit>, open: &mut Option<String>, back: &mut bool, switch: &mut Option<String>, dialog: &mut bool) {
         let (ty, mc) = (b.ty, b.mc.clone());
+        // nie breiter als der sichtbare Bereich (sonst werden die Knöpfe rechts abgeschnitten)
+        let visible = ui.clip_rect().right() - 40.0 - ui.cursor().left();
+        if visible > 300.0 { ui.set_max_width(ui.available_width().min(visible)); }
         let Some(pv) = b.proj.as_ref() else { return };
         let busy = b.installing.contains(&pv.hit.id);
         let note = b.notes.get(&pv.hit.id).cloned();
@@ -441,7 +485,9 @@ impl App {
                     ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
                     let size = vec2(right_w, 44.0);
                     if busy { ui::green_button(ui, pal, "LÄDT …", size, 13.0, false); }
-                    else if done { ui::green_button(ui, pal, "INSTALLIERT", size, 13.0, false); }
+                    else if done {
+                        if ui::button_icon(ui, pal.green, pal.green_hover, Icon::Swap, "VERSION WECHSELN", size, 12.0).clicked() { *dialog = true; }
+                    }
                     else if ui::button_icon(ui, pal.green, pal.green_hover, Icon::Plus, "INSTALLIEREN", size, 13.0).clicked() { *install = Some(h.clone()); }
                     if ui::pill_button(ui, pal, "AUF MODRINTH ÖFFNEN", vec2(right_w, 36.0), 11.0).clicked() { *open = Some(web.clone()); }
                     if let Some((n, err)) = &note {
@@ -455,75 +501,130 @@ impl App {
         ui.painter().line_segment([pos2(ui.min_rect().left(), line_y), pos2(ui.max_rect().right(), line_y)], Stroke::new(1.0_f32, pal.line()));
         ui.add_space(14.0);
 
+        // Reiter wie bei Modrinth, darunter der Inhalt, Links und Infos am Seitenende
+        let has_gallery = matches!(&pv.data, Some(Ok(p)) if !p.gallery.is_empty());
         egui::Frame::none().fill(pal.ov(0.04)).stroke(Stroke::new(1.0_f32, pal.line())).rounding(Rounding::same(14.0)).inner_margin(egui::Margin::same(4.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (i, label) in ["BESCHREIBUNG", "VERSIONEN"].iter().enumerate() {
-                    if seg_button(ui, pal, label, pv.tab == i as u8).clicked() { pv.tab = i as u8; }
+                for (i, label) in [(0u8, "BESCHREIBUNG"), (3, "GALERIE"), (2, "CHANGELOG"), (1, "VERSIONEN")] {
+                    if i == 3 && !has_gallery { continue; }
+                    if seg_button(ui, pal, label, pv.tab == i).clicked() { pv.tab = i; pv.zoom = None; }
                 }
             });
         });
         ui.add_space(14.0);
 
-        if pv.tab == 0 {
-            match &pv.data {
-                None => { ui.label(RichText::new("Lädt …").font(body(20.0)).color(pal.muted)); }
-                Some(Err(e)) => {
-                    ui.label(RichText::new("Die Beschreibung konnte nicht geladen werden.").font(body(21.0)).color(pal.text2));
-                    ui.label(RichText::new(e).font(body(16.0)).color(pal.muted));
-                }
-                Some(Ok(p)) => {
-                    if !p.links.is_empty() || !p.license.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                            for (label, url) in &p.links {
-                                if ui::pill_button(ui, pal, &label.to_uppercase(), vec2(label.chars().count() as f32 * 9.5 + 40.0, 32.0), 11.0).clicked() { *open = Some(url.clone()); }
-                            }
-                            if !p.license.is_empty() { ui.label(RichText::new(format!("Lizenz: {}", p.license)).font(body(18.0)).color(pal.muted)); }
-                        });
-                        ui.add_space(10.0);
-                    }
-                    ui::card(pal).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if pv.blocks.is_empty() { ui.label(RichText::new("Keine Beschreibung vorhanden.").font(body(19.0)).color(pal.muted)); }
-                        crate::mdview::render(ui, pal, &pv.blocks, &|k: &str| self.img_sized(ctx, k));
-                    });
-                }
-            }
-        } else {
-            match &pv.vers {
-                None => { ui.label(RichText::new("Lädt …").font(body(20.0)).color(pal.muted)); }
-                Some(Err(e)) => {
-                    ui.label(RichText::new("Die Versionen konnten nicht geladen werden.").font(body(21.0)).color(pal.text2));
-                    ui.label(RichText::new(e).font(body(16.0)).color(pal.muted));
-                }
-                Some(Ok(list)) if list.is_empty() => { ui.label(RichText::new(format!("Keine Version für Minecraft {mc} gefunden.")).font(body(20.0)).color(pal.muted)); }
-                Some(Ok(list)) => {
-                    ui.label(RichText::new(format!("Versionen für Minecraft {mc}")).font(body(19.0)).color(pal.muted));
-                    for v in list {
-                        ui::card(pal).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                            ui.horizontal_wrapped(|ui| {
-                                let (txt, col) = match v.kind.as_str() { "release" => ("Release", pal.green), "beta" => ("Beta", Color32::from_rgb(230, 170, 70)), _ => ("Alpha", pal.err_text) };
-                                tag(ui, pal, txt, col);
-                                ui.label(RichText::new(if v.name.is_empty() { &v.number } else { &v.name }).font(body(22.0)).color(pal.text));
-                                if !v.number.is_empty() && v.number != v.name { ui.label(RichText::new(&v.number).font(body(19.0)).color(pal.muted)); }
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                                for g in v.game_versions.iter().take(6) { tag(ui, pal, g, pal.text2); }
-                                if v.game_versions.len() > 6 { tag(ui, pal, &format!("+{}", v.game_versions.len() - 6), pal.muted); }
-                                for l in &v.loaders { if let Some((n, col)) = loader_info(l) { tag(ui, pal, n, col); } }
-                            });
-                            let size = if v.size > 0 { format!("   ·   {:.1} MB", v.size as f64 / 1_048_576.0).replace('.', ",") } else { String::new() };
-                            ui.label(RichText::new(format!("{} Downloads   ·   {}{}   ·   {}", fmt_count(v.downloads), rel_long(v.published), size, v.file)).font(body(17.0)).color(pal.muted));
-                        });
-                        ui.add_space(6.0);
-                    }
-                }
-            }
-        }
+        self.project_tab(ui, ctx, pal, pv, &h.slug, &mc, ty, done, busy, switch);
+        ui.add_space(12.0);
+        self.project_footer(ui, pal, pv, &owner, open);
         ui.add_space(30.0);
+    }
+
+    fn project_tab(&self, ui: &mut egui::Ui, ctx: &egui::Context, pal: &Palette, pv: &mut ProjView, slug: &str, mc: &str, ty: PType, done: bool, busy: bool, switch: &mut Option<String>) {
+        let have = pv.have.lock().map(|h| h.clone()).unwrap_or_default();
+        let can_switch = ty != PType::DataPack;
+        let muted = |ui: &mut egui::Ui, t: &str| { ui.label(RichText::new(t).font(body(20.0)).color(pal.muted)); };
+        if pv.tab == 0 || pv.tab == 3 {
+            let p = match &pv.data {
+                None => return muted(ui, "Lädt …"),
+                Some(Err(e)) => return muted(ui, &format!("Das Projekt konnte nicht geladen werden. {e}")),
+                Some(Ok(p)) => p,
+            };
+            if pv.tab == 0 {
+                ui::card(pal).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if pv.blocks.is_empty() { muted(ui, "Keine Beschreibung vorhanden."); }
+                    crate::mdview::render(ui, pal, &pv.blocks, &|k: &str| self.img_sized(ctx, k));
+                });
+                return;
+            }
+            // Galerie: zwei Spalten, Klick vergrößert, erneuter Klick schließt
+            let w = ui.available_width();
+            let zoomed = pv.zoom.filter(|i| *i < p.gallery.len());
+            let (cols, cw) = if zoomed.is_some() { (1, w) } else { (2, (w - 10.0) / 2.0) };
+            let list: Vec<usize> = match zoomed { Some(i) => vec![i], None => (0..p.gallery.len()).collect() };
+            for row in list.chunks(cols) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for &i in row {
+                        let (url, title, desc) = &p.gallery[i];
+                        ui.vertical(|ui| {
+                            ui.set_width(cw);
+                            let tex = self.img_sized(ctx, &format!("big:{url}"));
+                            let h = match tex { Some((_, s)) if zoomed.is_some() => cw * s[1] as f32 / s[0].max(1) as f32, _ => cw * 9.0 / 16.0 };
+                            let (r, resp) = ui.allocate_exact_size(vec2(cw, h), Sense::click());
+                            match tex {
+                                Some((id, _)) => egui::Image::new(egui::load::SizedTexture::new(id, r.size())).rounding(Rounding::same(10.0)).paint_at(ui, r),
+                                None => { ui.painter().rect_filled(r, Rounding::same(10.0), pal.ov(0.06)); }
+                            }
+                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() { pv.zoom = if zoomed.is_some() { None } else { Some(i) }; }
+                            if !title.is_empty() { ui.label(RichText::new(title).font(body(19.0)).color(pal.text)); }
+                            if !desc.is_empty() { ui.add(egui::Label::new(RichText::new(desc).font(body(17.0)).color(pal.muted)).wrap(true)); }
+                        });
+                    }
+                });
+                ui.add_space(10.0);
+            }
+            return;
+        }
+        let list = match &pv.vers {
+            None => return muted(ui, "Lädt …"),
+            Some(Err(e)) => return muted(ui, &format!("Die Versionen konnten nicht geladen werden. {e}")),
+            Some(Ok(l)) if l.is_empty() => return muted(ui, &format!("Keine Version für Minecraft {mc} gefunden.")),
+            Some(Ok(l)) => l,
+        };
+        muted(ui, &format!("Versionen für Minecraft {mc}"));
+        if pv.tab == 1 {
+            let kind = match ty { PType::Mod => "mod", PType::ResourcePack => "resourcepack", PType::DataPack => "datapack", PType::Shader => "shader" };
+            let web = format!("https://modrinth.com/{kind}/{slug}");
+            if let Some(id) = super::versions_ui::version_table(ui, pal, list, &have, done, can_switch, busy, &web) { *switch = Some(id); }
+            return;
+        }
+        for (idx, v) in list.iter().enumerate() {
+            ui::card(pal).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let (txt, col) = match v.kind.as_str() { "release" => ("Release", pal.green), "beta" => ("Beta", Color32::from_rgb(230, 170, 70)), _ => ("Alpha", pal.err_text) };
+                    tag(ui, pal, txt, col);
+                    ui.label(RichText::new(if v.name.is_empty() { &v.number } else { &v.name }).font(body(22.0)).color(pal.text));
+                    ui.label(RichText::new(rel_long(v.published)).font(body(18.0)).color(pal.muted));
+                });
+                match pv.logs.get(idx).filter(|b| !b.is_empty()) {
+                    Some(blocks) => { ui.push_id(idx, |ui| crate::mdview::render(ui, pal, blocks, &|k: &str| self.img_sized(ctx, k))); }
+                    None => muted(ui, "Kein Changelog angegeben."),
+                }
+            });
+            ui.add_space(6.0);
+        }
+    }
+
+    /// Links, Ersteller und Details am Ende der Seite
+    fn project_footer(&self, ui: &mut egui::Ui, pal: &Palette, pv: &ProjView, owner: &str, open: &mut Option<String>) {
+        let Some(Ok(p)) = &pv.data else { return };
+        let boxed = |ui: &mut egui::Ui, title: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui::card(pal).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(title).font(body(22.0)).color(pal.text));
+                add(ui);
+            });
+            ui.add_space(8.0);
+        };
+        let line = |ui: &mut egui::Ui, t: String| { ui.label(RichText::new(t).font(body(18.0)).color(pal.text2)); };
+        if !p.links.is_empty() {
+            boxed(ui, "Links", &mut |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, url) in &p.links {
+                        if ui::pill_button(ui, pal, &label.to_uppercase(), vec2(label.chars().count() as f32 * 9.5 + 40.0, 32.0), 11.0).clicked() { *open = Some(url.clone()); }
+                    }
+                });
+            });
+        }
+        boxed(ui, "Ersteller", &mut |ui| line(ui, owner.to_string()));
+        boxed(ui, "Details", &mut |ui| {
+            if !p.license.is_empty() { line(ui, format!("Lizenz: {}", p.license)); }
+            if p.published > 0 { line(ui, format!("Veröffentlicht: {}", rel_long(p.published))); }
+            if p.updated > 0 { line(ui, format!("Aktualisiert: {}", rel_long(p.updated))); }
+        });
     }
 
     // ----- Suche -----
@@ -602,9 +703,10 @@ impl App {
         });
     }
 
-    pub(super) fn on_mr_installed(&mut self, pid: String, ty: PType, world_name: Option<String>, res: Result<Vec<String>, String>) {
+    pub(super) fn on_mr_installed(&mut self, ctx: &egui::Context, pid: String, ty: PType, world_name: Option<String>, res: Result<Vec<String>, String>) {
         let Some(b) = self.browse.as_mut() else { return };
         b.installing.remove(&pid);
+        let rescan = res.is_ok();
         match res {
             Ok(files) => {
                 if let Some(w) = world_name { b.notes.insert(pid, (format!("In Welt „{w}“ installiert."), false)); return; }
@@ -615,6 +717,7 @@ impl App {
             }
             Err(e) => { b.notes.insert(pid, (e, true)); }
         }
+        if rescan { self.scan_installed(ctx); }
     }
 
     /// Data Packs gehören in eine Welt: erst eine auswählen lassen.
@@ -641,6 +744,8 @@ impl App {
         let mut open: Option<String> = None;
         let mut view: Option<Hit> = None;
         let mut back = false;
+        let mut switch: Option<String> = None;
+        let mut dialog = false;
 
         if let Some(t) = b.edited {
             if t.elapsed() >= Duration::from_millis(350) { search = true; b.page = 0; } else { ctx.request_repaint_after(Duration::from_millis(100)); }
@@ -649,7 +754,7 @@ impl App {
         if b.proj.is_some() {
             let done = b.proj.as_ref().map_or(false, |p| installed.contains(&p.hit.id) || b.done.contains(&p.hit.id)) && b.ty != PType::DataPack;
             ui::edge_scroll(ui, egui::ScrollArea::vertical().id_source("proj-scroll").auto_shrink([false, false]), |ui| {
-                self.project_ui(ui, ctx, &pal, &mut b, done, &mut install, &mut open, &mut back);
+                self.project_ui(ui, ctx, &pal, &mut b, done, &mut install, &mut open, &mut back, &mut switch, &mut dialog);
             });
         } else {
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -715,15 +820,19 @@ impl App {
         if back { if b.proj.as_ref().map_or(false, |p| p.direct) { close = true; } else { b.proj = None; } }
         if let Some(h) = view {
             self.spawn_project(ctx, &h.id, &b.mc, b.ty);
-            b.proj = Some(ProjView { hit: h, direct: false, tab: 0, data: None, blocks: vec![], vers: None });
+            b.proj = Some(ProjView { hit: h, direct: false, tab: 0, data: None, blocks: vec![], vers: None, logs: vec![], zoom: None, have: Default::default() });
         }
         let ty = b.ty;
         let had_action = install.is_some() || search;
+        let switch_pid = b.proj.as_ref().map(|p| p.hit.id.clone());
+        let target = if dialog { b.proj.as_ref().map(|p| (b.inst.clone(), p.hit.id.clone(), p.hit.title.clone(), p.hit.icon.clone())) } else { None };
         self.browse = Some(b);
+        if let Some((inst, pid, title, icon)) = target { self.open_switch(ctx, &inst, &pid, ty, title, icon); }
         if close { self.close_browse(ctx); return; }
         if let Some(h) = install {
             if ty == PType::DataPack { self.browse_ask_world(h); } else { self.browse_install(ctx, &h, None); }
         }
+        if let (Some(version), Some(pid)) = (switch, switch_pid) { self.browse_switch(ctx, pid, version); }
         if search { self.browse_search(ctx); }
         if close || had_action { ctx.request_repaint(); }
     }
