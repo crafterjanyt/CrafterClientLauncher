@@ -32,6 +32,8 @@ mod cosmetics_ui;
 mod wings_ui;
 #[path = "detail_ui.rs"]
 mod detail_ui;
+#[path = "versions_ui.rs"]
+mod versions_ui;
 #[path = "quick_ui.rs"]
 mod quick_ui;
 #[path = "hub_ui.rs"]
@@ -83,6 +85,8 @@ enum Msg {
     MrOwners(Vec<(String, (String, Option<String>))>),
     MrProject { pid: String, res: Result<modhub::Project, String> },
     MrVersions { pid: String, res: Result<Vec<modhub::Ver>, String> },
+    SwitchVers { pid: String, res: Result<(Vec<modhub::Ver>, std::collections::HashSet<String>), String> },
+    SwitchDone { pid: String, res: Result<Vec<String>, String> },
     MrInstalled { pid: String, ty: modhub::PType, world_name: Option<String>, res: Result<Vec<String>, String> },
     MosaicPng { skin: crate::mosaicary::MSkin, select: bool, res: Result<Vec<u8>, String> },
 }
@@ -161,6 +165,7 @@ pub struct App {
     new_name: String,
     detail: Option<Detail>,
     browse: Option<Browse>,
+    switch: Option<versions_ui::SwitchDlg>,
     imgs: std::cell::RefCell<ImgCache>,
     req_seq: u64,
     quick_world: Option<String>,
@@ -351,7 +356,7 @@ impl App {
             starting: HashMap::new(), running: HashSet::new(), presence: crate::discord::PresenceTracker::new(config::DISCORD_CLIENT_ID, config::DISCORD_LOGO_KEY), news: None, news_tex: HashMap::new(), toast: None,
             update_busy: false, update_manual: false, pending_update: None, update_notified: false, mod_update: None, mod_update_done: None,
             search: String::new(), sort: Sort::Name, group_filter: 0, collapsed: HashSet::new(), dialog: None,
-            new_mc: config::MC_VERSION.into(), mc_versions: vec![], mc_loading: false, ng_sel: vec![], ng_q: String::new(), dlg_first: false, new_client: true, new_name: String::new(), detail: None, browse: None, imgs: Default::default(), req_seq: 0, quick_world: None,
+            new_mc: config::MC_VERSION.into(), mc_versions: vec![], mc_loading: false, ng_sel: vec![], ng_q: String::new(), dlg_first: false, new_client: true, new_name: String::new(), detail: None, browse: None, switch: None, imgs: Default::default(), req_seq: 0, quick_world: None,
             quick_server: None, recent: vec![], recent_loading: false, recent_at: None, quick_open: true, pings: HashMap::new(), pinging: HashSet::new(),
             accounts: AccountStore::new(paths::account_file(), paths::account_skins_dir()),
             vault: TokenVault::new(paths::tokens_file()),
@@ -561,8 +566,10 @@ impl App {
                 Msg::MrOwners(o) => self.on_mr_owners(o),
                 Msg::McVersions(v) => { self.mc_loading = false; if !v.is_empty() { self.mc_versions = v; } }
                 Msg::MrProject { pid, res } => self.on_mr_project(ctx, pid, res),
-                Msg::MrVersions { pid, res } => self.on_mr_versions(pid, res),
-                Msg::MrInstalled { pid, ty, world_name, res } => self.on_mr_installed(pid, ty, world_name, res),
+                Msg::MrVersions { pid, res } => self.on_mr_versions(ctx, pid, res),
+                Msg::SwitchVers { pid, res } => self.on_switch_vers(pid, res),
+                Msg::SwitchDone { pid, res } => self.on_switch_done(ctx, pid, res),
+                Msg::MrInstalled { pid, ty, world_name, res } => self.on_mr_installed(ctx, pid, ty, world_name, res),
                 Msg::MosaicPng { skin, select, res } => self.on_mosaic_png(ctx, skin, select, res),
             }
         }
@@ -933,7 +940,7 @@ impl App {
                 let (alloc, _) = ui.allocate_exact_size(vec2(w, canvas_h - overlap), Sense::hover());
                 let canvas = Rect::from_min_size(alloc.min, vec2(w, canvas_h));
                 let anim = self.prefs.skin_anim;
-                if let (Some(t), Some((f, ms))) = (self.skins.view_tex.as_ref(), self.selected_cape_anim()) { t.set_cape_frame(cosmetics_ui::frame_at(ctx.input(|i| i.time), f, ms)); }
+                if let (Some(t), Some((f, ms))) = (self.skins.view_tex.as_ref(), self.selected_cape_anim()) { t.set_cape_frame(cosmetics_ui::frame_at(crate::ui::anim_time(ctx), f, ms)); }
                 // Namensschild im Minecraft-Stil über dem Kopf; es steht in der 3D-Szene und dreht sich mit der Figur
                 // (ohne Konto: „Anmelden“, zum Anklicken)
                 let tag_img = self.skins.home_tag(tag.as_deref().unwrap_or("Anmelden"), tag.is_some());
@@ -1511,10 +1518,10 @@ impl App {
                 let pv = Rect::from_min_size(rect.min, vec2(rect.width(), 90.0));
                 ui.painter().rect_filled(rect, Rounding::same(10.0), pal.ov(0.05));
                 if let Some((_, fxp)) = self.bg_prev.iter_mut().find(|(k, _)| *k == id) {
-                    if resp.hovered() {
+                    if resp.hovered() && crate::ui::window_active(ui.ctx()) {
                         let dt = ui.ctx().input(|i| i.unstable_dt).clamp(0.0, 0.1);
                         fxp.update(dt, crate::fx::PREVIEW_SIZE, id);
-                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                        crate::ui::anim_repaint(ui.ctx(), std::time::Duration::from_millis(33));
                     }
                     fxp.draw(ui.painter(), pv, &pal, id, Rounding { nw: 10.0, ne: 10.0, sw: 0.0, se: 0.0 });
                 }
@@ -1592,7 +1599,7 @@ impl App {
             let c = pos2(rect.left() + 32.0, rect.center().y);
             let r = 11.0_f32;
             p.circle_stroke(c, r, Stroke::new(3.0_f32, pal.ov(0.12)));
-            let time = ctx.input(|i| i.time) as f32;
+            let time = crate::ui::anim_time(ctx) as f32;
             let start = time * 6.0;
             let pts: Vec<Pos2> = (0..=28).map(|k| {
                 let a = start + (k as f32 / 28.0) * 4.4;
@@ -1607,7 +1614,7 @@ impl App {
             if xresp.clicked() { cancel = true; }
         });
         if cancel { self.cancel_login(); }
-        ctx.request_repaint(); // der Kreis dreht sich
+        crate::ui::anim_repaint(ctx, std::time::Duration::ZERO); // der Kreis dreht sich
     }
 
     /// Hinweis rechts oben zu „Update All“: erst „VERARBEITUNG …“ mit drehendem Kreis, danach das Ergebnis
@@ -1624,7 +1631,7 @@ impl App {
         let visible = shown.is_some();
         let t = ctx.animate_bool_with_time(egui::Id::new("modupd-toast-in"), visible, 0.25);
         let Some((text, err, busy)) = shown else {
-            if t > 0.0 { ctx.request_repaint(); }
+            if t > 0.0 { crate::ui::anim_repaint(ctx, std::time::Duration::ZERO); }
             return;
         };
         let pal = self.pal.clone();
@@ -1643,7 +1650,7 @@ impl App {
             if busy {
                 let r = 11.0_f32;
                 p.circle_stroke(c, r, Stroke::new(3.0_f32, pal.ov(0.12)));
-                let start = ctx.input(|i| i.time) as f32 * 6.0;
+                let start = crate::ui::anim_time(ctx) as f32 * 6.0;
                 let pts: Vec<Pos2> = (0..=28).map(|k| { let a = start + (k as f32 / 28.0) * 4.4; c + vec2(a.cos(), a.sin()) * r }).collect();
                 p.add(egui::Shape::line(pts, Stroke::new(3.0_f32, pal.green)));
                 title = "VERARBEITUNG …";
@@ -1657,7 +1664,7 @@ impl App {
             p.with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - 10.0, rect.bottom())))
                 .text(pos2(rect.left() + 58.0, rect.center().y + 11.0), Align2::LEFT_CENTER, text, body(17.0), if err && !busy { pal.err_text } else { pal.muted });
         });
-        ctx.request_repaint_after(std::time::Duration::from_millis(if busy { 16 } else { 250 }));
+        if busy { crate::ui::anim_repaint(ctx, std::time::Duration::from_millis(16)); } else { ctx.request_repaint_after(std::time::Duration::from_millis(250)); }
     }
 
     fn mc_list(&self) -> Vec<String> {
@@ -1854,6 +1861,7 @@ impl eframe::App for App {
                 *g = Some([(r.min.x * ppp).round() as i32, (r.min.y * ppp).round() as i32, (r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32]);
             }
         }
+        crate::ui::update_anim_clock(ctx);
         self.handle_msgs(ctx);
         self.try_install_update(ctx);
         // Einstellungen werden automatisch gespeichert (nicht, solange z. B. der Regler gezogen wird)
@@ -1868,10 +1876,11 @@ impl eframe::App for App {
         let dt = if self.last_time > 0.0 { ((now - self.last_time) as f32).clamp(0.0, 0.1) } else { 0.0 };
         self.last_time = now;
         // Minimiert: Effekt pausieren. Im Hintergrund (ohne Fokus) nur selten, im Vordergrund ~30 FPS statt jeder Bildschirmwiederholung.
-        let (focused, minimized) = ctx.input(|i| { let v = i.viewport(); (v.focused.unwrap_or(true), v.minimized.unwrap_or(false)) });
-        if !minimized { self.fx.update(dt, (screen.width(), screen.height()), &self.prefs.bg); }
-        if Fx::animated(&self.prefs.bg) && !minimized {
-            ctx.request_repaint_after(std::time::Duration::from_millis(if focused { 33 } else { 100 }));
+        // Ohne Fokus oder minimiert stehen alle Animationen still.
+        let active = crate::ui::window_active(ctx);
+        if active { self.fx.update(dt, (screen.width(), screen.height()), &self.prefs.bg); }
+        if Fx::animated(&self.prefs.bg) && active {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
         else if !self.running.is_empty() || !self.starting.is_empty() { ctx.request_repaint_after(std::time::Duration::from_millis(500)); }
 
@@ -1891,6 +1900,7 @@ impl eframe::App for App {
             }
         });
         self.dialogs(ctx);
+        self.switch_dialog(ctx);
 
         if let Some((text, err, t)) = &self.toast {
             if t.elapsed().as_secs() < 8 {

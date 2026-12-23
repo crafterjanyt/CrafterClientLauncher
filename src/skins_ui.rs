@@ -646,7 +646,7 @@ impl App {
                 let fig_h = (body_h - 240.0).clamp(220.0, 520.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(left_w, fig_h), Sense::hover());
                 shadow(ui.painter(), pos2(rect.center().x, rect.bottom() - fig_h * 0.1), rect.width() * 0.26, 9.0, 0.45);
-                if let (Some(t), Some((f, ms))) = (self.skins.view_tex.as_ref(), self.selected_cape_anim_pub()) { t.set_cape_frame(super::cosmetics_ui::frame_at(ctx.input(|i| i.time), f, ms)); }
+                if let (Some(t), Some((f, ms))) = (self.skins.view_tex.as_ref(), self.selected_cape_anim_pub()) { t.set_cape_frame(super::cosmetics_ui::frame_at(crate::ui::anim_time(ctx), f, ms)); }
                 if let Some(t) = self.skins.view_tex.as_ref() {
                     self.skins.viewer.show(ui, egui::Id::new("skins-viewer"), rect, t, anim_on, crate::skinmesh::CAM_DIST);
                 }
