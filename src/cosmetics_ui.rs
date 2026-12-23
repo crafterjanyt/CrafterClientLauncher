@@ -13,7 +13,7 @@ pub enum CapeCat { All, Own, Fav, Client, Creator, Vanilla, Community }
 /// Mojang-Cape des Kontos: (ID, Name, aktiv, Bild)
 type Vanilla = (String, String, bool, Option<TextureHandle>);
 
-fn favorites_file() -> std::path::PathBuf { crate::paths::user_data().join("cape-favorites.json") }
+pub(super) fn favorites_file() -> std::path::PathBuf { crate::paths::user_data().join("cape-favorites.json") }
 
 /// `thumb` = Standbild der Karte (erstes Bild)
 pub struct CapeItem { pub entry: CapeEntry, pub thumb: Option<TextureHandle>, pub tried: bool }
@@ -83,6 +83,22 @@ fn cape_textures(ctx: &egui::Context, png: &[u8], count: u32) -> Option<Vec<Text
         let size = [face.width() as usize, face.height() as usize];
         Some(ctx.load_texture("cape-preview", egui::ColorImage::from_rgba_unmultiplied(size, face.as_raw()), TextureOptions::LINEAR))
     }).collect()
+}
+
+/// Name unten auf der Karte, bei Bedarf auf zwei Zeilen (danach mit „…“ gekürzt)
+pub(super) fn card_name(p: &egui::Painter, rect: Rect, name: &str, font: egui::FontId, col: Color32) {
+    let mut job = egui::text::LayoutJob::simple(name.to_owned(), font, col, rect.width() - 12.0);
+    job.wrap.max_rows = 2;
+    job.halign = egui::Align::Center;
+    let g = p.layout_job(job);
+    p.galley(pos2(rect.center().x, rect.bottom() - 30.0 - g.size().y / 2.0), g, col);
+}
+
+/// Kleines grünes Schild oben links bei animierten Cosmetics
+pub(super) fn anim_badge(p: &egui::Painter, card: Rect, green: Color32) {
+    let b = Rect::from_min_size(card.min + vec2(6.0, 6.0), vec2(66.0, 18.0));
+    p.rect_filled(b, Rounding::same(9.0), green);
+    p.text(b.center(), Align2::CENTER_CENTER, "ANIMIERT", display_bold(8.0), Color32::WHITE);
 }
 
 fn draw_cape(p: &egui::Painter, rect: Rect, tex: &TextureHandle) {
@@ -210,7 +226,7 @@ impl App {
         ui::heading(ui, &pal, "COSMETICS");
         ui.add_space(8.0);
         let body_h = (avail.y - 74.0).max(300.0);
-        let left_w = 270.0;
+        let left_w = (avail.x * 0.4).clamp(340.0, 480.0);
         enum Act { Select(Option<String>), Add, Folder, Edit, Tab(CosTab), Cat(CapeCat), Fav(String), Mojang(Option<String>), Wing(super::wings_ui::WAct) }
         let mut acts: Vec<Act> = vec![];
         let now = crate::ui::anim_time(ctx);
@@ -232,7 +248,7 @@ impl App {
                 if self.cos.tab == CosTab::Wings { self.wings_side(ui, left_w, &mut |a| acts.push(Act::Wing(a))); } else { match sel_item {
                     Some(_) => {
                         ui.add_space(8.0);
-                        if ui::pill_button_icon(ui, &pal, Icon::Brush, "CAPE BEARBEITEN", vec2(left_w - 56.0, 38.0), 11.0).clicked() { acts.push(Act::Edit); }
+                        if ui::pill_button_icon(ui, &pal, Icon::Brush, "CAPE BEARBEITEN", vec2(214.0, 38.0), 11.0).clicked() { acts.push(Act::Edit); }
                     }
                     None => { ui.label(RichText::new("Kein Cape ausgewählt.").font(body(19.0)).color(pal.muted)); }
                 } }
@@ -241,19 +257,23 @@ impl App {
             // ---- rechts: Bibliothek ----
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    for (t, label) in [(CosTab::Cape, "CAPES"), (CosTab::Pet, "PETS"), (CosTab::Wings, "WINGS"), (CosTab::Head, "HEAD")] {
-                        let (r, resp) = ui.allocate_exact_size(vec2(104.0, 40.0), Sense::click());
-                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                        let on = self.cos.tab == t;
-                        ui.painter().rect(r, Rounding::same(8.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.pill }, Stroke::new(1.6_f32, if on { pal.accent_text } else { pal.line() }));
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(11.0), if on { pal.text } else { pal.text2 });
-                        if resp.clicked() { acts.push(Act::Tab(t)); }
+                // Tab-Leiste: abgerundeter Balken, aktiver Tab mit grünem Strich
+                let (bar, _) = ui.allocate_exact_size(vec2(328.0, 42.0), Sense::hover());
+                ui.painter().rect(bar, Rounding::same(21.0), pal.card(), Stroke::new(1.0_f32, pal.line()));
+                for (n, (t, label)) in [(CosTab::Cape, "CAPES"), (CosTab::Pet, "PETS"), (CosTab::Wings, "WINGS"), (CosTab::Head, "HEAD")].into_iter().enumerate() {
+                    let r = Rect::from_min_size(bar.min + vec2(4.0 + n as f32 * 80.0, 4.0), vec2(80.0, 34.0));
+                    let resp = ui.interact(r, egui::Id::new(("cos-tab", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    let on = self.cos.tab == t;
+                    if on || resp.hovered() { ui.painter().rect_filled(r, Rounding::same(17.0), if on { pal.sel } else { pal.pill_hover }); }
+                    if on {
+                        let line = Rect::from_center_size(pos2(r.center().x, r.bottom() - 5.0), vec2(20.0, 3.0));
+                        ui.painter().rect_filled(line, Rounding::same(1.5), pal.accent_text);
                     }
-                });
+                    ui.painter().text(r.center() - vec2(0.0, 2.0), Align2::CENTER_CENTER, label, display_bold(10.0), if on { pal.text } else { pal.text2 });
+                    if resp.clicked() { acts.push(Act::Tab(t)); }
+                }
                 ui.add_space(10.0);
-                ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h - 50.0), |ui| {
+                ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h - 52.0), |ui| {
                     match self.cos.tab {
                         CosTab::Cape => self.cape_sections(ui, ctx, now, &mut |a| match a { CAct::Select(s) => acts.push(Act::Select(s)), CAct::Add => acts.push(Act::Add), CAct::Folder => acts.push(Act::Folder), CAct::Cat(c) => acts.push(Act::Cat(c)), CAct::Fav(f) => acts.push(Act::Fav(f)), CAct::Mojang(m) => acts.push(Act::Mojang(m)) }),
                         CosTab::Wings => self.wing_sections(ui, ctx, now, &mut |a| acts.push(Act::Wing(a))),
@@ -420,8 +440,8 @@ impl App {
                                 }
                                 draw_cape(ui.painter(), img, shown);
                             }
-                            let kind = if e.frames > 1 { "Animiert" } else { C::tier_label(e.width) };
-                            caption(&e.name, kind);
+                            card_name(&text, rect, &e.name, body(19.0), pal.text);
+                            if e.frames > 1 { anim_badge(ui.painter(), rect, pal.green); }
                             fav = Some(e.id.clone());
                         }
                     }

@@ -549,8 +549,14 @@ impl Viewer {
             crate::ui::anim_repaint(ui.ctx(), std::time::Duration::from_secs_f64(((ms - t % ms) / 1000.0).max(0.004)));
         }
         // Breite Flügel: Kamera rückt zurück, damit sie nicht abgeschnitten werden (neben dem Rahmen ist 60 Punkte Platz)
-        let dist = if self.fixed_size { dist } else { sk.fit_dist(dist, rect, 56.0) };
-        draw_figure(&ui.painter().with_clip_rect(rect.expand(60.0)), rect, sk, self.ry, self.rx, b, &anim, dist, &mut self.canvas)
+        // Cosmetics: Figur etwas kleiner und immer gleich groß, dafür eine größere Zeichenfläche (links bis zur Seitenleiste)
+        let (dist, painter) = if self.fixed_size {
+            let area = Rect::from_min_max(pos2(rect.left() - 40.0, rect.top() - 70.0), pos2(rect.right() + 10.0, rect.bottom() + 40.0));
+            (dist * 1.15, ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(area))
+        } else {
+            (sk.fit_dist(dist, rect, 56.0), ui.painter().with_clip_rect(rect.expand(60.0)))
+        };
+        draw_figure(&painter, rect, sk, self.ry, self.rx, b, &anim, dist, &mut self.canvas)
     }
 }
 

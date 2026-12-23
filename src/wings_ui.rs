@@ -246,14 +246,9 @@ impl App {
         let pal = self.pal.clone();
         let sel = self.cos.wings.selected.as_ref().and_then(|id| self.cos.wings.items.iter().find(|i| &i.entry.id == id));
         match sel {
-            Some(it) => {
-                let e = &it.entry;
-                ui.label(RichText::new(&e.name).font(body(22.0)).color(pal.text));
-                let mut info = if it.info.is_empty() { format!("Textur {}×{}", e.width, e.height) } else { format!("{} · Textur {}×{}", it.info, e.width, e.height) };
-                if e.animated() { info += &format!(" · {} Bilder · {} FPS", e.frames, C::fps(e.frame_ms)); }
-                ui.add(egui::Label::new(RichText::new(info).font(body(17.0)).color(pal.muted)).wrap(true));
-                ui.add_space(4.0);
-                if ui::pill_button_icon(ui, &pal, Icon::Brush, "WINGS BEARBEITEN", vec2(left_w - 56.0, 38.0), 11.0).clicked() { out(WAct::Edit); }
+            Some(_) => {
+                ui.add_space(8.0);
+                if ui::pill_button_icon(ui, &pal, Icon::Brush, "WINGS BEARBEITEN", vec2(214.0_f32.min(left_w), 38.0), 11.0).clicked() { out(WAct::Edit); }
             }
             None => { ui.label(RichText::new("Keine Wings ausgewählt.").font(body(19.0)).color(pal.muted)); }
         }
@@ -270,80 +265,88 @@ impl App {
             it.tried = true; it.thumb = thumb; it.info = info;
             ctx.request_repaint();
         }
+        use super::cosmetics_ui::CapeCat;
+        let cat = self.cos.cat;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (c, label) in [(CapeCat::All, "ALLE"), (CapeCat::Own, "EIGENE"), (CapeCat::Fav, "FAVORITEN"), (CapeCat::Client, "CRAFTERCLIENT"), (CapeCat::Creator, "CREATOR"), (CapeCat::Vanilla, "VANILLA"), (CapeCat::Community, "COMMUNITY")] {
+                let (r, resp) = ui.allocate_exact_size(vec2(label.len() as f32 * 9.0 + 26.0, 36.0), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                let on = cat == c;
+                ui.painter().rect(r, Rounding::same(4.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.card() }, Stroke::new(if on { 1.6_f32 } else { 1.0_f32 }, if on { pal.accent_text } else { pal.line() }));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(10.0), if on { pal.text } else { pal.text2 });
+                if resp.clicked() { self.cos.cat = c; }
+            }
+        });
+        ui.add_space(8.0);
+        let full = ui.available_width() - 14.0;
+        let own = cat == CapeCat::Own;
+        ui.horizontal_wrapped(|ui| {
+            super::detail_ui::search_box(ui, &pal, &mut self.cos.query, "Wings suchen …", if own && full >= 520.0 { full - 236.0 } else { full });
+            if own {
+                if ui::pill_button(ui, &pal, "HOCHLADEN", vec2(128.0, 36.0), 11.0).clicked() { out(WAct::Add); }
+                if ui::pill_button(ui, &pal, "ORDNER", vec2(92.0, 36.0), 11.0).clicked() { out(WAct::Folder); }
+            }
+        });
+        ui.add_space(10.0);
+
         let gap = 12.0;
-        let cols = (((ui.available_width() - 14.0) + gap) / (170.0 + gap)).floor().max(2.0) as usize;
-        let cw = ((ui.available_width() - 14.0) - gap * (cols as f32 - 1.0)) / cols as f32;
-        let ch = cw * 1.45;
-        let narrow = ui.available_width() < 640.0;
+        let cols = ((full + gap) / (128.0 + gap)).floor().max(2.0) as usize;
+        let cw = (full - gap * (cols as f32 - 1.0)) / cols as f32;
+        let ch = cw * 1.6;
         let preview = true;
         let selected = self.cos.wings.selected.clone();
-
-        // Kopfzeile
-        let mut open = self.cos.wings.open_own;
-        let head = |ui: &mut egui::Ui, open: &mut bool| {
-            let (r, resp) = ui.allocate_exact_size(vec2(240.0, 30.0), Sense::click());
-            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-            ui::icon(ui.painter(), if *open { Icon::Up } else { Icon::Down }, Rect::from_center_size(r.left_center() + vec2(8.0, 0.0), vec2(16.0, 16.0)), pal.muted);
-            ui.painter().text(r.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, "EIGENE WINGS", display_bold(13.0), pal.text2);
-            if resp.clicked() { *open = !*open; }
-        };
-        if narrow {
-            head(ui, &mut open);
-            ui.horizontal(|ui| {
-                if ui::green_button(ui, &pal, "WINGS HOCHLADEN", vec2(200.0, 36.0), 12.0, true).clicked() { out(WAct::Add); }
-                if ui::pill_button(ui, &pal, "ORDNER", vec2(100.0, 36.0), 12.0).clicked() { out(WAct::Folder); }
-            });
-        } else {
-            ui.horizontal(|ui| {
-                head(ui, &mut open);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui::pill_button(ui, &pal, "ORDNER", vec2(110.0, 36.0), 12.0).clicked() { out(WAct::Folder); }
-                    if ui::green_button(ui, &pal, "WINGS HOCHLADEN", vec2(210.0, 36.0), 12.0, true).clicked() { out(WAct::Add); }
-                });
-            });
-        }
-        self.cos.wings.open_own = open;
-        if !open { ui.add_space(6.0); return; }
-        ui.add(egui::Label::new(RichText::new("Modell (Java-Modell als .json aus Blockbench oder Bedrock .geo.json) und Textur (.png oder .webp), optional .mcmeta, Animation (.anim.json) und Beschreibung (.gek.json). Ein mitmodellierter Player (Knochen „Player“) dient nur zur Ausrichtung: Er wird nicht angezeigt, die Wings sitzen genau so am Spieler wie zu ihm. Alle Dateien zusammen auswählen oder hierher ziehen.").font(body(17.0)).color(pal.muted)).wrap(true));
-        ui.add_space(6.0);
+        let mut toggle_fav: Option<String> = None;
 
         let mut hover = self.cos.wings.hover.take();
         let mut hovered_any = false;
-        let mut tiles: Vec<Option<usize>> = vec![None, None];
-        tiles.extend((0..self.cos.wings.items.len()).map(Some));
-        for (row_i, row) in tiles.chunks(cols).enumerate() {
+        enum Tile { Upload, NoWings, Wing(usize) }
+        let q = self.cos.query.to_lowercase();
+        let mut tiles: Vec<Tile> = vec![];
+        if q.is_empty() {
+            if own { tiles.push(Tile::Upload); }
+            if matches!(cat, CapeCat::All | CapeCat::Own) { tiles.push(Tile::NoWings); }
+        }
+        for (i, it) in self.cos.wings.items.iter().enumerate() {
+            let show = match cat {
+                CapeCat::All | CapeCat::Own => true,
+                CapeCat::Fav => self.cos.favs.contains(&format!("wing-{}", it.entry.id)),
+                _ => false,
+            };
+            if show && it.entry.name.to_lowercase().contains(&q) { tiles.push(Tile::Wing(i)); }
+        }
+        if tiles.is_empty() {
+            let t = if !q.is_empty() { "Keine Treffer." } else if cat == CapeCat::Fav { "Noch keine Favoriten. Klick auf das Herz bei Wings." } else { "Hier ist noch nichts drin." };
+            ui.add(egui::Label::new(RichText::new(t).font(body(19.0)).color(pal.muted)).wrap(true));
+        }
+        for row in tiles.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for (ci, t) in row.iter().enumerate() {
-                    let pos = row_i * cols + ci;
+                for t in row {
                     let (rect, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
                     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                     match t {
-                        None if pos == 0 => {
-                            ui.painter().rect_filled(rect, Rounding::same(12.0), if resp.hovered() { pal.ov(0.07) } else { pal.ov(0.03) });
-                            dashed(ui.painter(), rect.shrink(1.0), Stroke::new(1.0_f32, pal.ov(0.25)));
-                            ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(rect.center() - vec2(0.0, 36.0), vec2(34.0, 34.0)), pal.text);
-                            ui.painter().text(rect.center() + vec2(0.0, -2.0), Align2::CENTER_CENTER, "WINGS HOCHLADEN", display_bold(10.0), pal.text);
-                            let g = ui.painter().layout(String::from("Modell (.json / .geo.json) + Textur (.png / .webp) wählen oder hierher ziehen"), body(17.0), pal.muted, rect.width() - 24.0);
-                            ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.center().y + 14.0), g, pal.muted);
-                            if resp.clicked() { out(WAct::Add); }
+                        Tile::Upload => {
+                            ui.painter().rect(rect, Rounding::same(4.0), if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(1.0_f32, pal.line()));
+                            ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(rect.center() - vec2(0.0, 30.0), vec2(32.0, 32.0)), pal.text);
+                            ui.painter().text(pos2(rect.center().x, rect.bottom() - 38.0), Align2::CENTER_CENTER, "Hochladen", body(20.0), pal.text);
+                            ui.painter().text(pos2(rect.center().x, rect.bottom() - 18.0), Align2::CENTER_CENTER, "Modell + Textur", body(15.0), pal.muted);
+                            if resp.on_hover_text("Modell (.json / .geo.json) und Textur (.png / .webp), optional .mcmeta, .anim.json und .gek.json.\nAlle Dateien zusammen auswählen oder hierher ziehen.").clicked() { out(WAct::Add); }
                         }
-                        None => {
+                        Tile::NoWings => {
                             let sel = selected.is_none();
-                            ui.painter().rect(rect, Rounding::same(12.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.text } else { pal.line() }));
-                            ui::icon(ui.painter(), Icon::Ban, Rect::from_center_size(rect.center() - vec2(0.0, 24.0), vec2(48.0, 48.0)), pal.muted);
-                            ui.painter().text(pos2(rect.center().x, rect.bottom() - 46.0), Align2::CENTER_CENTER, "Keine Wings", body(22.0), pal.text);
-                            ui.painter().text(pos2(rect.center().x, rect.bottom() - 24.0), Align2::CENTER_CENTER, "Ohne Wings spielen", body(17.0), pal.muted);
-                            if sel { badge_check(ui, rect, &pal); }
+                            ui.painter().rect(rect, Rounding::same(4.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.accent_text } else { pal.line() }));
+                            ui::icon(ui.painter(), Icon::Ban, Rect::from_center_size(rect.center() - vec2(0.0, 30.0), vec2(36.0, 36.0)), pal.muted);
+                            ui.painter().text(pos2(rect.center().x, rect.bottom() - 38.0), Align2::CENTER_CENTER, "Keine Wings", body(20.0), pal.text);
                             if resp.clicked() { out(WAct::Select(None)); }
                         }
-                        Some(i) => {
+                        Tile::Wing(i) => {
                             let it = &self.cos.wings.items[*i];
                             let e = &it.entry;
                             let sel = selected.as_deref() == Some(&e.id);
-                            ui.painter().rect(rect, Rounding::same(12.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.text } else { pal.line() }));
+                            ui.painter().rect(rect, Rounding::same(4.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.accent_text } else { pal.line() }));
                             // Bildfläche: Verhältnis des Kartenbilds, eingepasst
-                            let area = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(cw - 16.0, ch - 98.0));
+                            let area = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(cw - 16.0, ch - 76.0));
                             let k = (area.width() / THUMB.0 as f32).min(area.height() / THUMB.1 as f32);
                             let img = Rect::from_center_size(area.center(), vec2(THUMB.0 as f32 * k, THUMB.1 as f32 * k));
                             let mut shown = it.thumb.as_ref();
@@ -369,22 +372,26 @@ impl App {
                                 }
                             }
                             if let Some(t) = shown { ui.painter().image(t.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
-                            if e.animated() {
-                                let b = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(74.0, 18.0));
-                                ui.painter().rect_filled(b, Rounding::same(5.0), pal.green);
-                                ui.painter().text(b.center(), Align2::CENTER_CENTER, "ANIMIERT", display_bold(8.0), Color32::WHITE);
-                            }
-                            if sel { badge_check(ui, rect, &pal); }
-                            let tp = ui.painter().with_clip_rect(rect);
-                            tp.text(pos2(rect.center().x, rect.bottom() - 66.0), Align2::CENTER_CENTER, &e.name, body(21.0), pal.text);
-                            tp.text(pos2(rect.center().x, rect.bottom() - 44.0), Align2::CENTER_CENTER, if it.info.is_empty() { format!("{}×{}", e.width, e.height) } else { format!("{} · {}×{}", it.info, e.width, e.height) }, body(17.0), pal.muted);
-                            if e.animated() { tp.text(pos2(rect.center().x, rect.bottom() - 24.0), Align2::CENTER_CENTER, format!("{} Bilder · {} FPS", e.frames, C::fps(e.frame_ms)), body(17.0), pal.muted); }
-                            if resp.clicked() && !sel { out(WAct::Select(Some(e.id.clone()))); }
+                            let tp = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                            super::cosmetics_ui::card_name(&tp, rect, &e.name, body(19.0), pal.text);
+                            if e.animated() { super::cosmetics_ui::anim_badge(ui.painter(), rect, pal.green); }
+                            let key = format!("wing-{}", e.id);
+                            let h = Rect::from_min_size(pos2(rect.right() - 32.0, rect.top() + 4.0), vec2(28.0, 28.0));
+                            let hr = ui.interact(h, ui.id().with(("fav", &key)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Favorit");
+                            ui.painter().rect_filled(h, Rounding::same(4.0), Color32::from_black_alpha(if hr.hovered() { 170 } else { 110 }));
+                            if self.cos.favs.contains(&key) { super::hub_ui::fill_heart(ui.painter(), h.shrink(6.0), Color32::from_rgb(235, 80, 100)); }
+                            else { super::hub_ui::draw_heart(ui.painter(), h.shrink(6.0), Color32::WHITE); }
+                            if hr.clicked() { toggle_fav = Some(key); }
+                            else if resp.clicked() && !sel { out(WAct::Select(Some(e.id.clone()))); }
                         }
                     }
                 }
             });
             ui.add_space(gap - 8.0);
+        }
+        if let Some(id) = toggle_fav {
+            if !self.cos.favs.remove(&id) { self.cos.favs.insert(id); }
+            if let Err(e) = crate::util::write_json(&super::cosmetics_ui::favorites_file(), &serde_json::json!(self.cos.favs)) { self.say(e.to_string(), true); }
         }
         if !hovered_any { if let Some(h) = hover.as_mut() { h.since = None; } }
         self.cos.wings.hover = hover;
