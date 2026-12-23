@@ -554,7 +554,7 @@ impl App {
                 Msg::SkinFound(k, r) => self.on_skin_found(ctx, k, r),
                 Msg::SkinSuggested(v) => self.skins.suggested = v,
                 Msg::SkinsChanged => self.refresh_skins(ctx),
-                Msg::CapesChanged => self.rebuild_view_tex(ctx),
+                Msg::CapesChanged => self.on_capes_changed(ctx),
                 Msg::CosmeticsChanged => self.refresh_cosmetics(ctx),
                 Msg::MosaicPage { req, append, res } => self.on_mosaic_page(req, append, res),
                 Msg::MosaicTags(r) => { if let Ok(t) = r { self.skins.m.tag_list = t; } }

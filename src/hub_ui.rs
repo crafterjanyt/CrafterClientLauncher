@@ -955,7 +955,7 @@ impl App {
     }
 }
 
-fn draw_heart(p: &egui::Painter, r: Rect, col: Color32) {
+pub(super) fn draw_heart(p: &egui::Painter, r: Rect, col: Color32) {
     // Klassische Herzkurve; Breite ≈ 32, Höhe ≈ 29 Einheiten, vertikal um die Mitte (-2.5) korrigiert.
     let c = r.center();
     let k = r.width() * 0.92 / 32.0;

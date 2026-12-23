@@ -275,7 +275,7 @@ impl App {
         let cw = ((ui.available_width() - 14.0) - gap * (cols as f32 - 1.0)) / cols as f32;
         let ch = cw * 1.45;
         let narrow = ui.available_width() < 640.0;
-        let preview = self.cos.preview_on;
+        let preview = true;
         let selected = self.cos.wings.selected.clone();
 
         // Kopfzeile

@@ -194,7 +194,7 @@ impl App {
     }
 
     /// Aktive Mojang-Cape ändern (None = ausblenden)
-    fn apply_cape(&mut self, ctx: &egui::Context, id: Option<String>) {
+    pub(super) fn apply_cape(&mut self, ctx: &egui::Context, id: Option<String>) {
         let Some(acc) = self.acc.active_account().cloned() else { return };
         if !self.vault.has(&acc.uuid) { self.say("Die Cape lässt sich nur mit gespeicherter Online-Anmeldung ändern. Melde dich im Konto-Menü neu an.", true); return; }
         let (tx, ctx, vault, capes) = (self.tx.clone(), ctx.clone(), self.vault.clone(), self.cape_store.clone());

@@ -6,6 +6,15 @@ use crate::skin3d::{SkinTex, Viewer};
 #[derive(PartialEq, Clone, Copy)]
 pub enum CosTab { Cape, Pet, Wings, Head }
 
+/// Kategorien im Cape-Bereich
+#[derive(PartialEq, Clone, Copy)]
+pub enum CapeCat { Own, Fav, Client, Creator, Vanilla, Community }
+
+/// Mojang-Cape des Kontos: (ID, Name, aktiv, Bild)
+type Vanilla = (String, String, bool, Option<TextureHandle>);
+
+fn favorites_file() -> std::path::PathBuf { crate::paths::user_data().join("cape-favorites.json") }
+
 /// `thumb` = Standbild der Karte (erstes Bild)
 pub struct CapeItem { pub entry: CapeEntry, pub thumb: Option<TextureHandle>, pub tried: bool }
 
@@ -22,9 +31,11 @@ pub struct CosState {
     pub tab: CosTab,
     pub items: Vec<CapeItem>,
     pub selected: Option<String>,
-    pub preview_on: bool,
+    pub cat: CapeCat,
+    pub query: String,
+    pub favs: std::collections::BTreeSet<String>,
+    pub vanilla: Vec<Vanilla>,
     pub hover: Option<HoverAnim>,
-    pub open_own: bool, pub open_cc: bool, pub open_cr: bool,
     pub viewer: Viewer,
     pub view_tex: Option<SkinTex>,
     pub edit: Option<CosEdit>,
@@ -34,7 +45,7 @@ pub struct CosState {
 
 impl CosState {
     pub fn new() -> Self {
-        Self { tab: CosTab::Cape, items: vec![], selected: None, preview_on: true, hover: None, open_own: true, open_cc: true, open_cr: true,
+        Self { tab: CosTab::Cape, items: vec![], selected: None, cat: CapeCat::Own, query: String::new(), favs: Default::default(), vanilla: vec![], hover: None,
             viewer: Viewer::new(150.0, 8.0), view_tex: None, edit: None, wings: super::wings_ui::WingsState { open_own: true, ..Default::default() }, loaded: false }
     }
 }
@@ -117,8 +128,28 @@ impl App {
             }
         }).collect();
         self.cos.hover = None;
+        self.cos.favs = crate::util::read_json_safe(&favorites_file()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        self.load_vanilla(ctx);
         self.refresh_wings();
         self.cos.loaded = true;
+        self.rebuild_view_tex(ctx);
+        self.rebuild_cos_view(ctx);
+    }
+
+    /// Mojang-Capes des aktiven Kontos aus dem lokalen Zwischenspeicher
+    fn load_vanilla(&mut self, ctx: &egui::Context) {
+        self.cos.vanilla = match self.acc.active_account() {
+            Some(a) => self.cape_store.list(&a.uuid).into_iter().map(|c| {
+                let tex = self.cape_store.png(&a.uuid, &c.id).and_then(|p| cape_textures(ctx, &p, 1)).and_then(|mut t| t.pop());
+                (c.id, c.alias, c.active, tex)
+            }).collect(),
+            None => vec![],
+        };
+    }
+
+    /// Nach einer Änderung an den Mojang-Capes
+    pub(super) fn on_capes_changed(&mut self, ctx: &egui::Context) {
+        self.load_vanilla(ctx);
         self.rebuild_view_tex(ctx);
         self.rebuild_cos_view(ctx);
     }
@@ -137,8 +168,9 @@ impl App {
         let src = self.skins.selected.as_ref().and_then(|s| self.skin_store.read_png(s).map(|p| (p, self.skins.items.iter().find(|i| &i.entry.id == s).map(|i| i.entry.model.clone()).unwrap_or_else(|| "classic".into()))))
             .or_else(|| { let d = self.skins.defaults.iter().find(|d| d.skin.key == "steve").or(self.skins.defaults.first())?; Some((d.skin.png.clone(), d.skin.model.clone())) });
         let cape = self.selected_cape_strip();
+        let mojang = self.acc.active_account().and_then(|a| self.cape_store.active_png(&a.uuid));
         self.cos.view_tex = src.and_then(|(p, m)| SkinTex::new(ctx, "cos-view", &p, &m))
-            .map(|t| match &cape { Some((png, frames, _)) => t.with_cape_strip(Some(png), *frames), None => t }.with_wings(self.wing_store.selected_asset().as_ref()));
+            .map(|t| match &cape { Some((png, frames, _)) => t.with_cape_strip(Some(png), *frames), None => t.with_cape(mojang.as_deref()) }.with_wings(self.wing_store.selected_asset().as_ref()));
     }
 
     /// Bildzahl und Tempo der gewählten animierten Client-Cape (für die Figur auf Startseite/Skins)
@@ -158,7 +190,7 @@ impl App {
 
     fn cos_add_files(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>, mcmeta: Option<String>) {
         match C::convert_upload(&bytes, mcmeta.as_deref()).and_then(|c| self.cape_lib.add(&name, &c.png, c.frame_ms, true)) {
-            Ok(_) => { self.refresh_cosmetics(ctx); self.say("Cape hinzugefügt und ausgewählt.", false); }
+            Ok(_) => { self.cos.cat = CapeCat::Own; self.cos.query.clear(); self.refresh_cosmetics(ctx); self.say("Cape hinzugefügt und ausgewählt.", false); }
             Err(e) => self.say(e.to_string(), true),
         }
     }
@@ -178,8 +210,8 @@ impl App {
         ui::heading(ui, &pal, "COSMETICS");
         ui.add_space(8.0);
         let body_h = (avail.y - 74.0).max(300.0);
-        let left_w = 300.0;
-        enum Act { Select(Option<String>), Add, Folder, Edit, Tab(CosTab), Wing(super::wings_ui::WAct) }
+        let left_w = 270.0;
+        enum Act { Select(Option<String>), Add, Folder, Edit, Tab(CosTab), Cat(CapeCat), Fav(String), Mojang(Option<String>), Wing(super::wings_ui::WAct) }
         let mut acts: Vec<Act> = vec![];
         let now = crate::ui::anim_time(ctx);
         let tag_name = self.tag_name().unwrap_or_else(|| self.settings.player_name.clone()).to_uppercase();
@@ -188,6 +220,7 @@ impl App {
         ui.horizontal_top(|ui| {
             // ---- links: Figur von hinten mit der gewählten Cape ----
             ui.allocate_ui_with_layout(vec2(left_w, body_h), Layout::top_down(Align::Center), |ui| {
+                let top_left = ui.cursor().min;
                 let g = ui.painter().layout_no_wrap(tag_name.clone(), display_bold(11.0), pal.text);
                 let (tag, _) = ui.allocate_exact_size(g.size() + vec2(24.0, 16.0), Sense::hover());
                 ui.painter().rect_filled(tag, Rounding::same(4.0), Color32::from_black_alpha(190));
@@ -199,6 +232,14 @@ impl App {
                 if let Some(t) = self.cos.view_tex.as_ref() {
                     if let Some(it) = sel_item { t.set_cape_frame(frame_at(now, it.entry.frames, it.entry.frame_ms)); }
                     self.cos.viewer.show(ui, egui::Id::new("cos-viewer"), rect, t, anim_on, crate::skinmesh::CAM_DIST);
+                }
+                for (n, (t, label)) in [(CosTab::Cape, "CAPES"), (CosTab::Pet, "PETS"), (CosTab::Wings, "WINGS"), (CosTab::Head, "HEAD")].into_iter().enumerate() {
+                    let r = Rect::from_min_size(top_left + vec2(0.0, n as f32 * 42.0), vec2(78.0, 36.0));
+                    let resp = ui.interact(r, egui::Id::new(("cos-tab", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    let on = self.cos.tab == t;
+                    ui.painter().rect_filled(r, Rounding::same(7.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.pill });
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(10.0), if on { pal.text } else { pal.text2 });
+                    if resp.clicked() { acts.push(Act::Tab(t)); }
                 }
                 ui.add_space(2.0);
                 if self.cos.tab == CosTab::Wings { self.wings_side(ui, left_w, &mut |a| acts.push(Act::Wing(a))); } else { match sel_item {
@@ -218,32 +259,8 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 ui::edge_scroll(ui, egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(body_h), |ui| {
-                    // Kopfzeile: Vorschau an/aus + Kategorien (bei schmaler Breite untereinander)
-                    let narrow = ui.available_width() < 640.0;
-                    let lab = if self.cos.preview_on { "VORSCHAU: AN" } else { "VORSCHAU: AUS" };
-                    let tabs = |ui: &mut egui::Ui, order: [(CosTab, &str); 4], acts: &mut Vec<Act>, cur: CosTab| {
-                        for (t, label) in order {
-                            let on = cur == t;
-                            let (r, resp) = ui.allocate_exact_size(vec2(84.0, 36.0), Sense::click());
-                            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                            ui.painter().rect_filled(r, Rounding::same(7.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.pill });
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(10.0), if on { pal.text } else { pal.text2 });
-                            if resp.clicked() { acts.push(Act::Tab(t)); }
-                        }
-                    };
-                    let cur = self.cos.tab;
-                    if narrow {
-                        if ui::pill_button(ui, &pal, lab, vec2(170.0, 36.0), 11.0).on_hover_text("Vorschaubilder der Capes ein- oder ausschalten").clicked() { self.cos.preview_on = !self.cos.preview_on; }
-                        ui.horizontal(|ui| { tabs(ui, [(CosTab::Cape, "CAPES"), (CosTab::Pet, "PETS"), (CosTab::Wings, "WINGS"), (CosTab::Head, "HEAD")], &mut acts, cur); });
-                    } else {
-                        ui.horizontal(|ui| {
-                            if ui::pill_button(ui, &pal, lab, vec2(170.0, 36.0), 11.0).on_hover_text("Vorschaubilder der Capes ein- oder ausschalten").clicked() { self.cos.preview_on = !self.cos.preview_on; }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { tabs(ui, [(CosTab::Head, "HEAD"), (CosTab::Wings, "WINGS"), (CosTab::Pet, "PETS"), (CosTab::Cape, "CAPES")], &mut acts, cur); });
-                        });
-                    }
-                    ui.add_space(8.0);
                     match self.cos.tab {
-                        CosTab::Cape => self.cape_sections(ui, ctx, now, &mut |a| match a { CAct::Select(s) => acts.push(Act::Select(s)), CAct::Add => acts.push(Act::Add), CAct::Folder => acts.push(Act::Folder) }),
+                        CosTab::Cape => self.cape_sections(ui, ctx, now, &mut |a| match a { CAct::Select(s) => acts.push(Act::Select(s)), CAct::Add => acts.push(Act::Add), CAct::Folder => acts.push(Act::Folder), CAct::Cat(c) => acts.push(Act::Cat(c)), CAct::Fav(f) => acts.push(Act::Fav(f)), CAct::Mojang(m) => acts.push(Act::Mojang(m)) }),
                         CosTab::Wings => self.wing_sections(ui, ctx, now, &mut |a| acts.push(Act::Wing(a))),
                         _ => { ui.label(RichText::new(if self.cos.tab == CosTab::Pet { "PETS" } else { "HEAD" }).font(display_bold(13.0)).color(pal.text2)); ui.add_space(6.0);
                             ui.label(RichText::new("Hier ist noch nichts drin.").font(body(19.0)).color(pal.muted)); }
@@ -256,6 +273,13 @@ impl App {
         for a in acts {
             match a {
                 Act::Tab(t) => self.cos.tab = t,
+                Act::Cat(c) => { self.cos.cat = c; if c == CapeCat::Vanilla { self.refresh_capes_bg(ctx); } }
+                Act::Fav(id) => {
+                    if !self.cos.favs.remove(&id) { self.cos.favs.insert(id); }
+                    if let Err(e) = crate::util::write_json(&favorites_file(), &serde_json::json!(self.cos.favs)) { self.say(e.to_string(), true); }
+                }
+                // eine Client-Cape würde die Mojang-Cape verdecken, deshalb wird sie abgewählt
+                Act::Mojang(id) => match self.cape_lib.select(None) { Ok(()) => { self.refresh_cosmetics(ctx); self.apply_cape(ctx, id); } Err(e) => self.say(e.to_string(), true) },
                 Act::Select(id) => match self.cape_lib.select(id.as_deref()) { Ok(()) => self.refresh_cosmetics(ctx), Err(e) => self.say(e.to_string(), true) },
                 Act::Add => { if let Some((n, b, m)) = pick_cape_files() { self.cos_add_files(ctx, n, b, m); } }
                 Act::Folder => open_path(&self.cape_lib.dir()),
@@ -277,15 +301,30 @@ impl App {
 
     fn cape_sections(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: f64, out: &mut dyn FnMut(CAct)) {
         let pal = self.pal.clone();
-        let gap = 12.0;
-        let cols = (((ui.available_width() - 14.0) + gap) / (170.0 + gap)).floor().max(2.0) as usize;
-        let cw = ((ui.available_width() - 14.0) - gap * (cols as f32 - 1.0)) / cols as f32;
-        let ch = cw * 1.45;
-        let preview = self.cos.preview_on;
-        // Nur die Karte unter dem Mauszeiger läuft (spart Leistung)
-        let mut hover = self.cos.hover.take();
-        let mut hovered_anim: Option<u32> = None;
-        let lib = self.cape_lib.clone();
+        let cat = self.cos.cat;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (c, label) in [(CapeCat::Own, "EIGENE"), (CapeCat::Fav, "FAVORITEN"), (CapeCat::Client, "CRAFTERCLIENT"), (CapeCat::Creator, "CREATOR"), (CapeCat::Vanilla, "VANILLA"), (CapeCat::Community, "COMMUNITY")] {
+                let w = label.len() as f32 * 9.0 + 26.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                let on = cat == c;
+                ui.painter().rect(r, Rounding::same(4.0), if on { pal.sel } else if resp.hovered() { pal.pill_hover } else { pal.card() }, Stroke::new(if on { 1.6_f32 } else { 1.0_f32 }, if on { pal.accent_text } else { pal.line() }));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, label, display_bold(10.0), if on { pal.text } else { pal.text2 });
+                if resp.clicked() { out(CAct::Cat(c)); }
+            }
+        });
+        ui.add_space(8.0);
+        let full = ui.available_width() - 14.0;
+        ui.horizontal_wrapped(|ui| {
+            let own = cat == CapeCat::Own;
+            super::detail_ui::search_box(ui, &pal, &mut self.cos.query, "Capes suchen …", if own && full >= 520.0 { full - 236.0 } else { full });
+            if own {
+                if ui::pill_button(ui, &pal, "HOCHLADEN", vec2(128.0, 36.0), 11.0).clicked() { out(CAct::Add); }
+                if ui::pill_button(ui, &pal, "ORDNER", vec2(92.0, 36.0), 11.0).clicked() { out(CAct::Folder); }
+            }
+        });
+        ui.add_space(10.0);
 
         // Karten bauen sich ihr Bild bei Bedarf selbst
         for i in 0..self.cos.items.len() {
@@ -295,122 +334,126 @@ impl App {
                 self.cos.items[i].thumb = self.cape_lib.read_png(&e).and_then(|p| cape_textures(ctx, &p, 1)).and_then(|mut t| t.pop());
             }
         }
-        let selected = self.cos.selected.clone();
 
-        let mut section = |ui: &mut egui::Ui, open: &mut bool, title: &str, own: bool, items: Vec<usize>, hint: Option<&str>, items_ref: &Vec<CapeItem>, out: &mut dyn FnMut(CAct)| {
-            let narrow = ui.available_width() < 640.0;
-            let head = |ui: &mut egui::Ui, open: &mut bool, _out: &mut dyn FnMut(CAct)| {
-                let (r, resp) = ui.allocate_exact_size(vec2(240.0, 30.0), Sense::click());
-                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                ui::icon(ui.painter(), if *open { Icon::Up } else { Icon::Down }, Rect::from_center_size(r.left_center() + vec2(8.0, 0.0), vec2(16.0, 16.0)), pal.muted);
-                ui.painter().text(r.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, title, display_bold(13.0), pal.text2);
-                if resp.clicked() { *open = !*open; }
+        enum Tile { Upload, NoCape, Cape(usize), Mojang(usize) }
+        let q = self.cos.query.to_lowercase();
+        let mut tiles: Vec<Tile> = vec![];
+        if q.is_empty() {
+            if cat == CapeCat::Own { tiles.push(Tile::Upload); }
+            if cat == CapeCat::Own || cat == CapeCat::Vanilla { tiles.push(Tile::NoCape); }
+        }
+        for (i, it) in self.cos.items.iter().enumerate() {
+            let e = &it.entry;
+            let creator = e.category.as_deref() == Some("creators");
+            let show = match cat {
+                CapeCat::Own => !e.official,
+                CapeCat::Fav => self.cos.favs.contains(&e.id),
+                CapeCat::Client => e.official && !creator,
+                CapeCat::Creator => e.official && creator,
+                _ => false,
             };
-            if narrow {
-                head(ui, open, out);
-                if own { ui.horizontal(|ui| {
-                    if ui::green_button(ui, &pal, "CAPE HOCHLADEN", vec2(190.0, 36.0), 12.0, true).clicked() { out(CAct::Add); }
-                    if ui::pill_button(ui, &pal, "ORDNER", vec2(100.0, 36.0), 12.0).clicked() { out(CAct::Folder); }
-                }); }
-            } else {
-                ui.horizontal(|ui| {
-                    head(ui, open, out);
-                    if own {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui::pill_button(ui, &pal, "ORDNER", vec2(110.0, 36.0), 12.0).clicked() { out(CAct::Folder); }
-                            if ui::green_button(ui, &pal, "CAPE HOCHLADEN", vec2(200.0, 36.0), 12.0, true).clicked() { out(CAct::Add); }
-                        });
-                    }
-                });
-            }
-            if !*open { ui.add_space(6.0); return; }
-            if let Some(h) = hint { ui.add(egui::Label::new(RichText::new(h).font(body(17.0)).color(pal.muted)).wrap(true)); }
-            ui.add_space(6.0);
-            // Kacheln: bei „Eigene“ zuerst hochladen + „kein Cape“
-            let mut tiles: Vec<Option<usize>> = vec![];
-            if own { tiles.push(None); tiles.push(None); }
-            tiles.extend(items.iter().map(|i| Some(*i)));
-            for (row_i, row) in tiles.chunks(cols).enumerate() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for (ci, t) in row.iter().enumerate() {
-                        let pos = row_i * cols + ci;
-                        let (rect, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
-                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                        match t {
-                            None if own && pos == 0 => {
-                                ui.painter().rect_filled(rect, Rounding::same(12.0), if resp.hovered() { pal.ov(0.07) } else { pal.ov(0.03) });
-                                dashed(ui.painter(), rect.shrink(1.0), Stroke::new(1.0_f32, pal.ov(0.25)));
-                                ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(rect.center() - vec2(0.0, 36.0), vec2(34.0, 34.0)), pal.text);
-                                ui.painter().text(rect.center() + vec2(0.0, -2.0), Align2::CENTER_CENTER, "CAPE HOCHLADEN", display_bold(10.0), pal.text);
-                                let g = ui.painter().layout(String::from("PNG, GIF oder WebP (+ .mcmeta) wählen oder hierher ziehen"), body(17.0), pal.muted, rect.width() - 24.0);
-                                ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.center().y + 14.0), g, pal.muted);
-                                if resp.clicked() { out(CAct::Add); }
-                            }
-                            None => {
-                                let sel = selected.is_none();
-                                ui.painter().rect(rect, Rounding::same(12.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.text } else { pal.line() }));
-                                ui::icon(ui.painter(), Icon::Ban, Rect::from_center_size(rect.center() - vec2(0.0, 24.0), vec2(48.0, 48.0)), pal.muted);
-                                ui.painter().text(pos2(rect.center().x, rect.bottom() - 46.0), Align2::CENTER_CENTER, "Kein Cape", body(22.0), pal.text);
-                                ui.painter().text(pos2(rect.center().x, rect.bottom() - 24.0), Align2::CENTER_CENTER, "Ohne Cape spielen", body(17.0), pal.muted);
-                                if sel { badge_check(ui, rect, &pal); }
-                                if resp.clicked() { out(CAct::Select(None)); }
-                            }
-                            Some(i) => {
-                                let it = &items_ref[*i];
-                                let e = &it.entry;
-                                let sel = selected.as_deref() == Some(&e.id);
-                                ui.painter().rect(rect, Rounding::same(12.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.text } else { pal.line() }));
-                                let img = Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0 + (ch - 96.0) / 2.0), vec2((ch - 96.0) * 0.625, ch - 96.0));
-                                if let Some(thumb) = &it.thumb {
-                                    let mut shown = thumb;
-                                    if preview && e.frames > 1 && resp.hovered() {
-                                        if hover.as_ref().map(|h| h.id != e.id).unwrap_or(true) {
-                                            hover = lib.read_png(e).and_then(|p| cape_textures(ctx, &p, e.frames)).map(|frames| HoverAnim { id: e.id.clone(), frames, since: None });
-                                        }
-                                        if let Some(h) = hover.as_mut() {
-                                            // beim Überfahren immer mit dem ersten Bild anfangen
-                                            let since = *h.since.get_or_insert(now);
-                                            shown = &h.frames[frame_at(now - since, e.frames, e.frame_ms) % h.frames.len()];
-                                            hovered_anim = Some(e.frame_ms);
-                                            crate::ui::anim_repaint(ctx, until_next_frame(now - since, e.frame_ms));
-                                        }
+            if show && e.name.to_lowercase().contains(&q) { tiles.push(Tile::Cape(i)); }
+        }
+        for (i, v) in self.cos.vanilla.iter().enumerate() {
+            let show = cat == CapeCat::Vanilla || (cat == CapeCat::Fav && self.cos.favs.contains(&format!("vanilla-{}", v.0)));
+            if show && v.1.to_lowercase().contains(&q) { tiles.push(Tile::Mojang(i)); }
+        }
+        if tiles.is_empty() {
+            let t = match cat {
+                _ if !q.is_empty() => "Keine Treffer.",
+                CapeCat::Fav => "Noch keine Favoriten. Klick auf das Herz einer Cape.",
+                CapeCat::Community => "Community-Capes gibt es noch nicht.",
+                _ => "Hier ist noch nichts drin.",
+            };
+            ui.add(egui::Label::new(RichText::new(t).font(body(19.0)).color(pal.muted)).wrap(true));
+        }
+
+        let gap = 12.0;
+        let cols = ((full + gap) / (128.0 + gap)).floor().max(2.0) as usize;
+        let cw = (full - gap * (cols as f32 - 1.0)) / cols as f32;
+        let ch = cw * 1.6;
+        let selected = self.cos.selected.clone();
+        // Nur die Karte unter dem Mauszeiger läuft (spart Leistung)
+        let mut hover = self.cos.hover.take();
+        let mut hovering = false;
+        for row in tiles.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for t in row {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
+                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                    let sel = match t {
+                        Tile::Upload => false,
+                        Tile::NoCape => selected.is_none() && (cat != CapeCat::Vanilla || !self.cos.vanilla.iter().any(|v| v.2)),
+                        Tile::Cape(i) => selected.as_deref() == Some(&self.cos.items[*i].entry.id),
+                        Tile::Mojang(i) => selected.is_none() && self.cos.vanilla[*i].2,
+                    };
+                    ui.painter().rect(rect, Rounding::same(4.0), if sel { pal.sel } else if resp.hovered() { pal.ov(0.07) } else { pal.card() }, Stroke::new(if sel { 1.8_f32 } else { 1.0_f32 }, if sel { pal.accent_text } else { pal.line() }));
+                    let ih = ch - 76.0;
+                    let img = Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0 + ih / 2.0), vec2(ih * 0.625, ih));
+                    let text = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+                    let caption = |name: &str, sub: &str| {
+                        text.text(pos2(rect.center().x, rect.bottom() - 38.0), Align2::CENTER_CENTER, name, body(20.0), pal.text);
+                        text.text(pos2(rect.center().x, rect.bottom() - 18.0), Align2::CENTER_CENTER, sub, body(15.0), pal.muted);
+                    };
+                    let mut fav: Option<String> = None;
+                    match t {
+                        Tile::Upload => {
+                            ui::icon(ui.painter(), Icon::Plus, Rect::from_center_size(img.center(), vec2(32.0, 32.0)), pal.text);
+                            caption("Hochladen", "PNG, GIF, WebP");
+                            if resp.clicked() { out(CAct::Add); }
+                        }
+                        Tile::NoCape => {
+                            ui::icon(ui.painter(), Icon::Ban, Rect::from_center_size(img.center(), vec2(36.0, 36.0)), pal.muted);
+                            caption("Kein Cape", "");
+                            if resp.clicked() { out(if cat == CapeCat::Vanilla { CAct::Mojang(None) } else { CAct::Select(None) }); }
+                        }
+                        Tile::Mojang(i) => {
+                            let v = &self.cos.vanilla[*i];
+                            if let Some(t) = &v.3 { draw_cape(ui.painter(), img, t); }
+                            caption(&v.1, "Vanilla");
+                            fav = Some(format!("vanilla-{}", v.0));
+                        }
+                        Tile::Cape(i) => {
+                            let it = &self.cos.items[*i];
+                            let e = &it.entry;
+                            if let Some(thumb) = &it.thumb {
+                                let mut shown = thumb;
+                                if e.frames > 1 && resp.hovered() {
+                                    if hover.as_ref().map(|h| h.id != e.id).unwrap_or(true) {
+                                        hover = self.cape_lib.read_png(e).and_then(|p| cape_textures(ctx, &p, e.frames)).map(|frames| HoverAnim { id: e.id.clone(), frames, since: None });
                                     }
-                                    draw_cape(ui.painter(), img, shown);
-                                    ui.painter().rect_stroke(img, 2.0, Stroke::new(1.0_f32, pal.line()));
+                                    if let Some(h) = hover.as_mut() {
+                                        // beim Überfahren immer mit dem ersten Bild anfangen
+                                        let since = *h.since.get_or_insert(now);
+                                        shown = &h.frames[frame_at(now - since, e.frames, e.frame_ms) % h.frames.len()];
+                                        hovering = true;
+                                        crate::ui::anim_repaint(ctx, until_next_frame(now - since, e.frame_ms));
+                                    }
                                 }
-                                if e.frames > 1 {
-                                    let b = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(74.0, 18.0));
-                                    ui.painter().rect_filled(b, Rounding::same(5.0), pal.green);
-                                    ui.painter().text(b.center(), Align2::CENTER_CENTER, "ANIMIERT", display_bold(8.0), Color32::WHITE);
-                                }
-                                if sel { badge_check(ui, rect, &pal); }
-                                let tp = ui.painter().with_clip_rect(rect);
-                                tp.text(pos2(rect.center().x, rect.bottom() - 66.0), Align2::CENTER_CENTER, &e.name, body(21.0), pal.text);
-                                tp.text(pos2(rect.center().x, rect.bottom() - 44.0), Align2::CENTER_CENTER, format!("{} · {}×{}", C::tier_label(e.width), e.width, e.height), body(17.0), pal.muted);
-                                if e.frames > 1 { tp.text(pos2(rect.center().x, rect.bottom() - 24.0), Align2::CENTER_CENTER, format!("{} Bilder · {} FPS", e.frames, C::fps(e.frame_ms)), body(17.0), pal.muted); }
-                                if resp.clicked() { out(CAct::Select(Some(e.id.clone()))); }
+                                draw_cape(ui.painter(), img, shown);
                             }
+                            let kind = if e.frames > 1 { "Animiert" } else { C::tier_label(e.width) };
+                            caption(&e.name, kind);
+                            fav = Some(e.id.clone());
                         }
                     }
-                });
-                ui.add_space(gap - 8.0);
-            }
-            ui.add_space(10.0);
-        };
-
-        let idx = |pred: &dyn Fn(&CapeEntry) -> bool, items: &Vec<CapeItem>| -> Vec<usize> { items.iter().enumerate().filter(|(_, i)| pred(&i.entry)).map(|(n, _)| n).collect() };
-        let items_snapshot: Vec<CapeItem> = std::mem::take(&mut self.cos.items);
-        let own = idx(&|e| !e.official, &items_snapshot);
-        let cc = idx(&|e| e.official && e.category.as_deref() != Some("creators"), &items_snapshot);
-        let cr = idx(&|e| e.official && e.category.as_deref() == Some("creators"), &items_snapshot);
-        let (mut o1, mut o2, mut o3) = (self.cos.open_own, self.cos.open_cc, self.cos.open_cr);
-        section(ui, &mut o1, "EIGENE CAPES", true, own, Some("Breite = Vielfaches von 64 (ein Bild ist Breite × Breite/2). Animiert: GIF oder PNG-Streifen mit den Bildern untereinander, bis 60 Bilder. WebP-Capes mit .mcmeta werden automatisch umgerechnet. Auflösung, Bildzahl und Tempo werden erkannt."), &items_snapshot, out);
-        if !cc.is_empty() { section(ui, &mut o2, "CRAFTERCLIENT", false, cc, None, &items_snapshot, out); }
-        if !cr.is_empty() { section(ui, &mut o3, "CREATORS", false, cr, None, &items_snapshot, out); }
-        self.cos.items = items_snapshot;
-        self.cos.open_own = o1; self.cos.open_cc = o2; self.cos.open_cr = o3;
-        if hovered_anim.is_none() { if let Some(h) = hover.as_mut() { h.since = None; } }
+                    if let Some(id) = fav {
+                        let h = Rect::from_min_size(pos2(rect.right() - 32.0, rect.top() + 4.0), vec2(28.0, 28.0));
+                        let hr = ui.interact(h, ui.id().with(("fav", &id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Favorit");
+                        let on = self.cos.favs.contains(&id);
+                        ui.painter().rect_filled(h, Rounding::same(4.0), Color32::from_black_alpha(if hr.hovered() { 170 } else { 110 }));
+                        super::hub_ui::draw_heart(ui.painter(), h.shrink(6.0), if on { Color32::from_rgb(235, 80, 100) } else { Color32::WHITE });
+                        if hr.clicked() { out(CAct::Fav(id.clone())); }
+                        else if resp.clicked() {
+                            out(match t { Tile::Mojang(i) => CAct::Mojang(Some(self.cos.vanilla[*i].0.clone())), _ => CAct::Select(Some(id)) });
+                        }
+                    }
+                }
+            });
+            ui.add_space(gap - 8.0);
+        }
+        if !hovering { if let Some(h) = hover.as_mut() { h.since = None; } }
         self.cos.hover = hover;
         // die Figur links: nur im Takt ihrer Cape neu zeichnen
         if self.cos.view_tex.as_ref().map(|t| t.cape_animated()).unwrap_or(false) {
@@ -527,7 +570,7 @@ impl App {
     }
 }
 
-enum CAct { Select(Option<String>), Add, Folder }
+enum CAct { Cat(CapeCat), Fav(String), Mojang(Option<String>), Select(Option<String>), Add, Folder }
 
 pub(super) fn badge_check(ui: &mut egui::Ui, rect: Rect, _pal: &Palette) {
     let c = pos2(rect.right() - 22.0, rect.top() + 22.0);
